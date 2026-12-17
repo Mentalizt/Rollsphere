@@ -1,0 +1,6 @@
+{
+  "name": "Rollsphere",
+  "description": "2000x2000 spherical 3D world with Grass, Snow, and Desert biomes, 50-unit hills, energy orbs, autonomous rival spheres, dynamic skybox expansion, and floating joystick controls.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

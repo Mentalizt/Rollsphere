@@ -246,6 +246,12 @@ export class WorldEngine {
   private paused = false;
   private disposed = false;
   private readonly resizeObserver: ResizeObserver;
+  private lastRenderWidth = 0;
+  private lastRenderHeight = 0;
+  private lastRenderScale = 0;
+  private pendingResize = false;
+  private pausedResizeRaf = 0;
+  private readonly fullscreenResizeTimers: number[] = [];
 
   // Pre-allocated scratch math objects (zero GC in tick)
   private readonly _up = new THREE.Vector3();
@@ -293,9 +299,9 @@ export class WorldEngine {
       alpha: false,
       antialias: false,
       depth: true,
-      stencil: true,
+      stencil: false,
       powerPreference: 'high-performance',
-      desynchronized: !this.isSoftwareGl,
+      desynchronized: false,
     });
 
     this.renderer = new THREE.WebGLRenderer({
@@ -656,8 +662,10 @@ export class WorldEngine {
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
     window.addEventListener('blur', this.handleWindowBlur);
+    window.addEventListener('resize', this.handleResize);
+    document.addEventListener('fullscreenchange', this.handleFullscreenChange);
 
-    this.resizeObserver = new ResizeObserver(() => this.handleResize());
+    this.resizeObserver = new ResizeObserver(this.handleResize);
     this.resizeObserver.observe(container);
 
     this.lastTimeMs = performance.now();
@@ -1257,14 +1265,14 @@ export class WorldEngine {
     this.displaySettings = next;
 
     if (next.resolutionScale !== prev.resolutionScale) {
-      this.applyRendererSize();
+      this.applyRendererSize(true);
     }
     if (next.targetFps !== prev.targetFps) {
       this.nextFrameDueMs = 0;
     }
     if (next.shadowsEnabled !== this.shadowSettings.enabled) {
       this.updateShadowSettings({ enabled: next.shadowsEnabled });
-    } else {
+    } else if (this.paused) {
       this.renderer.render(this.scene, this.camera);
     }
     return { ...this.displaySettings };
@@ -1387,12 +1395,29 @@ export class WorldEngine {
     }
   }
 
-  private applyRendererSize(): void {
-    const width = this.container.clientWidth || window.innerWidth;
-    const height = this.container.clientHeight || window.innerHeight;
-    if (width <= 0 || height <= 0) return;
+  private applyRendererSize(force = false): boolean {
+    const rawW = this.container.clientWidth || window.innerWidth;
+    const rawH = this.container.clientHeight || window.innerHeight;
+    const width = Math.max(1, Math.round(rawW));
+    const height = Math.max(1, Math.round(rawH));
+    if (width <= 0 || height <= 0) return false;
 
-    const pr = this.displaySettings.resolutionScale;
+    const maxTex = Math.max(2048, this.renderer.capabilities.maxTextureSize || 4096);
+    const maxSafePr = Math.min(maxTex / width, maxTex / height);
+    const pr = Math.min(this.displaySettings.resolutionScale, Math.max(0.5, maxSafePr));
+
+    if (
+      !force &&
+      width === this.lastRenderWidth &&
+      height === this.lastRenderHeight &&
+      Math.abs(pr - this.lastRenderScale) < 1e-4
+    ) {
+      return false;
+    }
+
+    this.lastRenderWidth = width;
+    this.lastRenderHeight = height;
+    this.lastRenderScale = pr;
     this.renderer.setPixelRatio(pr);
     this.renderer.setSize(width, height, false);
 
@@ -1407,6 +1432,7 @@ export class WorldEngine {
       this.camera.fov = 56;
     }
     this.camera.updateProjectionMatrix();
+    return true;
   }
 
   public setJoystickInput(x: number, y: number): void {
@@ -1501,11 +1527,35 @@ export class WorldEngine {
     this.joystickY = 0;
   };
 
-  private handleResize(): void {
+  private handleResize = (): void => {
     if (this.disposed) return;
-    this.applyRendererSize();
-    this.renderer.render(this.scene, this.camera);
-  }
+    this.pendingResize = true;
+    this.nextFrameDueMs = 0;
+    if (this.paused && !this.isSoftwareGl) {
+      cancelAnimationFrame(this.pausedResizeRaf);
+      this.pausedResizeRaf = requestAnimationFrame(() => {
+        if (this.disposed || !this.paused) return;
+        this.pendingResize = false;
+        if (this.applyRendererSize()) {
+          this.renderer.render(this.scene, this.camera);
+        }
+      });
+    }
+  };
+
+  private handleFullscreenChange = (): void => {
+    if (this.disposed) return;
+    this.keysPressed.clear();
+    this.handleResize();
+    for (let i = 0; i < this.fullscreenResizeTimers.length; i++) {
+      clearTimeout(this.fullscreenResizeTimers[i]);
+    }
+    this.fullscreenResizeTimers.length = 0;
+    this.fullscreenResizeTimers.push(
+      window.setTimeout(() => this.handleResize(), 120),
+      window.setTimeout(() => this.handleResize(), 280),
+    );
+  };
 
   private getEffectiveInput(): { x: number; y: number } {
     let x = this.joystickX;
@@ -1709,6 +1759,18 @@ export class WorldEngine {
       this.lastTimeMs = now;
       this.scheduleNextFrame();
       return;
+    }
+
+    const curW = Math.max(1, Math.round(this.container.clientWidth || window.innerWidth));
+    const curH = Math.max(1, Math.round(this.container.clientHeight || window.innerHeight));
+    if (
+      this.pendingResize ||
+      curW !== this.lastRenderWidth ||
+      curH !== this.lastRenderHeight
+    ) {
+      this.pendingResize = false;
+      this.applyRendererSize();
+      this.nextFrameDueMs = 0;
     }
 
     if (!this.isSoftwareGl) {
@@ -2223,11 +2285,18 @@ export class WorldEngine {
       this.growthBoostTimer = null;
     }
     cancelAnimationFrame(this.frameId);
+    cancelAnimationFrame(this.pausedResizeRaf);
     clearTimeout(this.frameId);
+    for (let i = 0; i < this.fullscreenResizeTimers.length; i++) {
+      clearTimeout(this.fullscreenResizeTimers[i]);
+    }
+    this.fullscreenResizeTimers.length = 0;
     this.resizeObserver.disconnect();
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
     window.removeEventListener('blur', this.handleWindowBlur);
+    window.removeEventListener('resize', this.handleResize);
+    document.removeEventListener('fullscreenchange', this.handleFullscreenChange);
     const dbgWin = window as unknown as {
       __WORLD_SNAPSHOT__?: () => WorldSnapshot;
       __WORLD_SET_RAIN__?: (intensity: number | null) => void;

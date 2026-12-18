@@ -568,7 +568,7 @@ export default function App() {
   };
 
   return (
-    <main className="relative w-screen h-screen overflow-hidden select-none">
+    <main className="fixed inset-0 w-full h-full overflow-hidden select-none">
       {/* Isolated WebGL mount container */}
       <div ref={mountRef} className="absolute inset-0 w-full h-full" />
 

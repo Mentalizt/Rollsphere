@@ -560,7 +560,9 @@ export class AIBallManager {
         const d = dotVec3(ai.dir, other.dir);
         if (canAbsorbBall(other.ballRadius, ai.ballRadius)) {
           const fleeR = computeAIFleeRadius(ai.ballRadius, other.ballRadius);
-          const fleeMinDot = Math.cos(Math.min(Math.PI * 0.85, fleeR / PLANET_BASE_RADIUS));
+          const fleeAng = Math.min(Math.PI * 0.85, fleeR / PLANET_BASE_RADIUS);
+          if (d <= 1 - 0.5 * fleeAng * fleeAng) continue;
+          const fleeMinDot = Math.cos(fleeAng);
           if (d > fleeMinDot) {
             hasPredator = true;
             const away = this.tangentToTarget(ai.dir, other.dir);
@@ -569,17 +571,22 @@ export class AIBallManager {
             fleeY -= away.y * urgency;
             fleeZ -= away.z * urgency;
           }
-        } else if (canAbsorbBall(ai.ballRadius, other.ballRadius) && d > huntMinDot) {
-          const score = d + Math.min(0.02, other.collectedOrbs * 0.0005);
-          if (score > bestPreyScore) {
-            bestPreyScore = score;
-            preyDir = other.dir;
+        } else if (canAbsorbBall(ai.ballRadius, other.ballRadius)) {
+          if (d > huntMinDot) {
+            const score = d + Math.min(0.02, other.collectedOrbs * 0.0005);
+            if (score > bestPreyScore) {
+              bestPreyScore = score;
+              preyDir = other.dir;
+            }
           }
         } else {
+          if (d <= Math.min(bullyMinDot, 0.72)) continue;
           const intent = evaluateComparableRivalIntent(ai.ballRadius, other.ballRadius);
           if (intent === 'avoid') {
             const avoidR = 14 + ai.ballRadius * 2.2 + other.ballRadius * 2.2;
-            const avoidMinDot = Math.cos(Math.min(Math.PI * 0.75, avoidR / PLANET_BASE_RADIUS));
+            const avoidAng = Math.min(Math.PI * 0.75, avoidR / PLANET_BASE_RADIUS);
+            if (d <= 1 - 0.5 * avoidAng * avoidAng) continue;
+            const avoidMinDot = Math.cos(avoidAng);
             if (d > avoidMinDot) {
               hasBumpDanger = true;
               const away = this.tangentToTarget(ai.dir, other.dir);
@@ -662,7 +669,8 @@ export class AIBallManager {
 
       // Multi-corridor whisker pathfinding aware of >= 2x height smashing rule
       const aiQueryRing = Math.min(4, Math.max(1, Math.ceil((ai.ballRadius + 42) / 56)));
-      colliderGrid.queryNearby(ai.dir, this.nearbyScratch, aiQueryRing);
+      const aiPlantRing = Math.min(aiQueryRing, Math.max(1, Math.ceil((ai.ballRadius + 12) / 56)));
+      colliderGrid.queryNearby(ai.dir, this.nearbyScratch, aiQueryRing, aiPlantRing);
       const steerDir = computeAISmartSteer(
         ai.dir,
         ai.radius - ai.ballRadius,
@@ -886,9 +894,9 @@ export class AIBallManager {
       if (updateShadows) {
         const groundR = ai.radius - ai.ballRadius;
         const sn =
-          camUnitDir && dot < minDot + 0.15
-            ? ai.dir
-            : terrainNormalAt(ai.dir.x, ai.dir.y, ai.dir.z);
+          !camUnitDir || dot > Math.max(minDot + 0.15, 0.96)
+            ? terrainNormalAt(ai.dir.x, ai.dir.y, ai.dir.z)
+            : ai.dir;
         this._up.set(sn.x, sn.y, sn.z);
         this._pos.set(ai.dir.x, ai.dir.y, ai.dir.z).multiplyScalar(groundR).addScaledVector(this._up, 0.04);
         this._quat.setFromUnitVectors(this._zAxis, this._up);
@@ -905,12 +913,20 @@ export class AIBallManager {
       colorsDirty = true;
     }
     this.sphereMesh.count = visCount;
-    this.sphereMesh.instanceMatrix.needsUpdate = true;
-    if (this.sphereMesh.instanceColor && colorsDirty) {
-      this.sphereMesh.instanceColor.needsUpdate = true;
+    if (visCount > 0) {
+      this.sphereMesh.instanceMatrix.clearUpdateRanges();
+      this.sphereMesh.instanceMatrix.addUpdateRange(0, visCount * 16);
+      this.sphereMesh.instanceMatrix.needsUpdate = true;
+      if (this.sphereMesh.instanceColor && colorsDirty) {
+        this.sphereMesh.instanceColor.clearUpdateRanges();
+        this.sphereMesh.instanceColor.addUpdateRange(0, visCount * 3);
+        this.sphereMesh.instanceColor.needsUpdate = true;
+      }
     }
     this.shadowMesh.count = updateShadows ? visCount : 0;
-    if (updateShadows) {
+    if (updateShadows && visCount > 0) {
+      this.shadowMesh.instanceMatrix.clearUpdateRanges();
+      this.shadowMesh.instanceMatrix.addUpdateRange(0, visCount * 16);
       this.shadowMesh.instanceMatrix.needsUpdate = true;
     }
   }

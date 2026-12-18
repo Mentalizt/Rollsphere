@@ -240,8 +240,8 @@ export class TrailSystem {
           float nDotL = max(0.0, dot(surfN, normalize(uSunDir)));
           float sunTerm = (uSunIntensity / 3.5) * nDotL;
           float hemiTerm = mix(0.28, 0.52, surfN.y * 0.5 + 0.5) * (uHemiIntensity / 0.28);
-          float nightFloor = 0.06 + hemiTerm * 0.18;
-          float lightScale = clamp(nightFloor + sunTerm * 0.94, 0.06, 1.04);
+          float nightFloor = 0.24 + hemiTerm * 0.24;
+          float lightScale = clamp(nightFloor + sunTerm * 0.94, 0.24, 1.04);
           col *= lightScale;
 
           float fadeCurve = smoothstep(0.0, 0.22, vFade) * vFade;

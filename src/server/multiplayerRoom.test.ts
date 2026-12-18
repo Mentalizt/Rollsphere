@@ -159,9 +159,25 @@ test('multiplayer epoch protects respawned victim from stale packets and tickRoo
       JSON.stringify({ type: 'match:ready', roomId: start1.roomId, matchSeq: start1.matchSeq }),
     );
 
-    // Tick room once: AI agents advance cleanly
+    // Room stays stationary until a player presses a movement input
     const room = coordinator.getRoom(matchRes.roomId!)!;
     const ai0Before = { ...room.aiAgents[0].dir };
+    coordinator.tickRooms(0.05);
+    assert.equal(room.elapsedTime, 0);
+    assert.deepEqual(room.aiAgents[0].dir, ai0Before);
+
+    // Once a player sends movement input, simulation & AI advance cleanly
+    coordinator.handleMessage(
+      c1.id,
+      JSON.stringify({
+        type: 'player:state',
+        epoch: 0,
+        dir: p1.dir,
+        radius: p1.radius,
+        velTan: { x: 4, y: 0, z: 0 },
+        forwardTan: p1.forwardTan,
+      }),
+    );
     coordinator.tickRooms(0.05);
     const ai0Moved = Math.hypot(
       room.aiAgents[0].dir.x - ai0Before.x,
@@ -309,6 +325,18 @@ test('multiplayer triggers 0.5s collision diameter loss and 5-minute sky meteors
     coordinator.handleMessage(
       c2.id,
       JSON.stringify({ type: 'match:ready', roomId: start1.roomId, matchSeq: start1.matchSeq }),
+    );
+    const p1Init = start1.players.find((p) => p.id === c1.id)!;
+    coordinator.handleMessage(
+      c1.id,
+      JSON.stringify({
+        type: 'player:state',
+        epoch: 0,
+        dir: p1Init.dir,
+        radius: p1Init.radius,
+        velTan: { x: 5, y: 0, z: 0 },
+        forwardTan: p1Init.forwardTan,
+      }),
     );
 
     interface TestRoomShape {

@@ -7,8 +7,9 @@ import {
 } from './audioSettings';
 import type { ObstacleKind } from './terrainMath';
 
-const AMBIENT_MUSIC_URL = '/assets/aistudio/ambient_dedb21d9.mp3';
-const ROLLING_SFX_URL = '/assets/aistudio/rolling_4fcd7b4a.mp3';
+const BASE_URL = (import.meta.env?.BASE_URL ?? '/').replace(/\/?$/, '/');
+const AMBIENT_MUSIC_URL = `${BASE_URL}assets/aistudio/ambient_dedb21d9.mp3`;
+const ROLLING_SFX_URL = `${BASE_URL}assets/aistudio/rolling_4fcd7b4a.mp3`;
 
 interface LoopBufferData {
   buffer: AudioBuffer;
@@ -716,8 +717,11 @@ export class AudioEngine {
     this.lastBallColTime = perfNow;
 
     const now = ctx.currentTime;
-    const intensity = Math.max(0.48, Math.min(1.15, impactSpeed / 9.5 + (chipped ? 0.32 : 0)));
-    const avgRadius = (selfRadius + otherRadius) * 0.5;
+    const safeSpeed = Number.isFinite(impactSpeed) ? impactSpeed : 4;
+    const safeSelfR = Number.isFinite(selfRadius) ? selfRadius : 1;
+    const safeOtherR = Number.isFinite(otherRadius) ? otherRadius : 1;
+    const intensity = Math.max(0.48, Math.min(1.15, safeSpeed / 9.5 + (chipped ? 0.32 : 0)));
+    const avgRadius = (safeSelfR + safeOtherR) * 0.5;
     const pitchScale = Math.max(0.54, 1 / (1 + Math.max(0, avgRadius - 1) * 0.036));
 
     // 1. Deep weighted spherical core thud (felt low-end mass impact)
@@ -941,6 +945,49 @@ export class AudioEngine {
       osc.start(t);
       osc.stop(t + 0.3);
     }
+  }
+
+  public playVictoryFanfare(): void {
+    this.stopAndResetRolling();
+    const ctx = this.readyForSfx();
+    if (!ctx || !this.sfxGain) return;
+    const now = ctx.currentTime;
+
+    // Uplifting triumphant major arpeggio + warm harmonic chord
+    const notes: [number, number, number][] = [
+      [523.25, 0.0, 0.22],
+      [659.25, 0.09, 0.22],
+      [783.99, 0.18, 0.24],
+      [1046.5, 0.28, 0.52],
+      [783.99, 0.44, 0.26],
+      [1046.5, 0.56, 0.85],
+    ];
+    for (const [freq, offset, dur] of notes) {
+      const t = now + offset;
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, t);
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(0.22, t + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+      osc.connect(g);
+      g.connect(this.sfxGain);
+      osc.start(t);
+      osc.stop(t + dur + 0.02);
+    }
+
+    const shimmer = ctx.createOscillator();
+    const shimmerG = ctx.createGain();
+    shimmer.type = 'sine';
+    shimmer.frequency.setValueAtTime(1567.98, now + 0.56);
+    shimmerG.gain.setValueAtTime(0.001, now + 0.56);
+    shimmerG.gain.linearRampToValueAtTime(0.11, now + 0.62);
+    shimmerG.gain.exponentialRampToValueAtTime(0.001, now + 1.45);
+    shimmer.connect(shimmerG);
+    shimmerG.connect(this.sfxGain);
+    shimmer.start(now + 0.56);
+    shimmer.stop(now + 1.48);
   }
 
   public playWorldReset(): void {

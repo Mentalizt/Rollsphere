@@ -77,6 +77,7 @@ export interface RoomSession {
   id: string;
   matchSeq: number;
   phase: 'loading' | 'playing';
+  awaitingFirstMove: boolean;
   readyPlayerIds: Set<string>;
   elapsedTime: number;
   colliders: ObstacleCollider[];
@@ -301,7 +302,12 @@ export class MultiplayerCoordinator {
     if (msg.type === 'player:state') {
       if (!pState.alive) return;
       if (msg.epoch !== undefined && msg.epoch < pState.epoch) return;
-      pState.dir = normalizeVec3(msg.dir);
+      const nextDir = normalizeVec3(msg.dir);
+      const velMag = Math.hypot(msg.velTan.x, msg.velTan.y, msg.velTan.z);
+      if (room.awaitingFirstMove && (velMag > 0.05 || dotVec3(pState.dir, nextDir) < 0.999999)) {
+        room.awaitingFirstMove = false;
+      }
+      pState.dir = nextDir;
       const groundR = terrainRadiusAt(pState.dir.x, pState.dir.y, pState.dir.z);
       pState.radius = Math.max(groundR + pState.ballRadius, msg.radius);
       pState.velTan = msg.velTan;
@@ -560,6 +566,7 @@ export class MultiplayerCoordinator {
       id: `room_${this.roomSeq++}`,
       matchSeq: 1,
       phase: 'loading',
+      awaitingFirstMove: true,
       readyPlayerIds: new Set<string>(),
       elapsedTime: 0,
       colliders: roomColliders,
@@ -591,6 +598,7 @@ export class MultiplayerCoordinator {
     room.lastBroadcastAt = 0;
     room.matchSeq += 1;
     room.phase = 'loading';
+    room.awaitingFirstMove = true;
     room.readyPlayerIds.clear();
 
     room.orbs.length = 0;
@@ -665,6 +673,16 @@ export class MultiplayerCoordinator {
     const subDt = dt / subSteps;
     for (const room of this.rooms.values()) {
       if (room.phase !== 'playing') continue;
+      if (room.awaitingFirstMove) {
+        this.broadcastToRoom(room, {
+          type: 'room:state',
+          matchSeq: room.matchSeq,
+          elapsedTime: room.elapsedTime,
+          players: Array.from(room.players.values()),
+          ai: this.buildCompactAI(room),
+        });
+        continue;
+      }
       for (let s = 0; s < subSteps; s++) {
         room.elapsedTime += subDt;
         room.stepCounter++;

@@ -5,12 +5,24 @@ import path from 'path';
 import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
+  const isItchBuild = process.env.BUILD_TARGET === 'itch';
+  const outDirName = isItchBuild ? 'dist-itch' : 'dist';
+
   return {
+    base: isItchBuild ? './' : '/',
+    define: {
+      'import.meta.env.VITE_ITCH_SINGLEPLAYER': JSON.stringify(
+        isItchBuild ? 'true' : 'false',
+      ),
+    },
+    build: {
+      outDir: outDirName,
+      emptyOutDir: true,
+    },
     plugins: [
       react(),
       tailwindcss(),
-      // Copies src/assets into dist/ so root-relative URLs like
-      // "/src/assets/images/..." (e.g. generate_image output) still resolve
+      // Copies src/assets into output dir so root-relative URLs still resolve
       // in production builds. Do not remove.
       {
         name: 'copy-unbundled-src-assets',
@@ -19,7 +31,7 @@ export default defineConfig(() => {
           if (error) {
             return;
           }
-          const distDir = path.resolve(__dirname, 'dist');
+          const distDir = path.resolve(__dirname, outDirName);
           const srcAssets = path.resolve(__dirname, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {

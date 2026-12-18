@@ -664,7 +664,7 @@ export function createBiomeProps(
     metalness: 0.02,
     envMapIntensity: 0.08,
   });
-  attachNightLightBalance(grassCrownMat, propSunDirUniform, 0.44, 'grass-crown');
+  attachNightLightBalance(grassCrownMat, propSunDirUniform, 0.66, 'grass-crown');
 
   const grassTrunks = new THREE.InstancedMesh(grassTrunkGeo, grassTrunkMat, maxGrassOak);
   const grassCrowns = new THREE.InstancedMesh(grassCrownGeo, grassCrownMat, maxGrassOak);
@@ -681,7 +681,7 @@ export function createBiomeProps(
     metalness: 0.02,
     envMapIntensity: 0.08,
   });
-  attachNightLightBalance(vertexColoredMat, propSunDirUniform, 0.44, 'vertex-colored');
+  attachNightLightBalance(vertexColoredMat, propSunDirUniform, 0.68, 'vertex-colored');
 
   // --- 1B. Grass Tree #2: Silver Birch (pale white trunk + airy light-emerald canopy, trunk normR = 0.044) ---
   const birchParts: THREE.BufferGeometry[] = [];
@@ -808,7 +808,7 @@ export function createBiomeProps(
     metalness: 0.03,
     envMapIntensity: 0.08,
   });
-  attachNightLightBalance(snowCrownMat, propSunDirUniform, 0.48, 'snow-crown');
+  attachNightLightBalance(snowCrownMat, propSunDirUniform, 0.70, 'snow-crown');
   const snowTrunks = new THREE.InstancedMesh(snowTrunkGeo, snowTrunkMat, maxSnowPines);
   const snowCrowns = new THREE.InstancedMesh(snowCrownGeo, snowCrownMat, maxSnowPines);
   snowTrunks.castShadow = enableShadows;
@@ -857,7 +857,7 @@ export function createBiomeProps(
     metalness: 0.02,
     envMapIntensity: 0.08,
   });
-  attachNightLightBalance(cactusMat, propSunDirUniform, 0.33, 'cactus');
+  attachNightLightBalance(cactusMat, propSunDirUniform, 0.64, 'cactus');
   const cactiMesh = new THREE.InstancedMesh(cactusGeo, cactusMat, maxCacti);
   cactiMesh.castShadow = enableShadows;
   cactiMesh.receiveShadow = enableShadows;
@@ -1575,13 +1575,14 @@ export function createBiomeProps(
         camUnitDir.y * lastCamDir.y +
         camUnitDir.z * lastCamDir.z;
       if (
-        dirDot > 0.99992 &&
-        Math.abs(camDistFromCenter - lastCamDist) < 1.0 &&
-        Math.abs(playerBallRadius - lastBallRadius) < 0.5
+        dirDot > 0.9992 &&
+        Math.abs(camDistFromCenter - lastCamDist) < 2.5 &&
+        Math.abs(playerBallRadius - lastBallRadius) < 0.75
       ) {
         return;
       }
     }
+    const forceRewrite = visDirty;
     visDirty = false;
     lastCamDir = { x: camUnitDir.x, y: camUnitDir.y, z: camUnitDir.z };
     lastCamDist = camDistFromCenter;
@@ -1602,6 +1603,7 @@ export function createBiomeProps(
 
     for (let bIdx = 0; bIdx < allBuckets.length; bIdx++) {
       const b = allBuckets[bIdx];
+      const prevVisCount = b.primaryMesh.count;
       const minDot = b.isSmallPlant ? plantMinDot : treeMinDot;
       const pMatArr = b.primaryMesh.instanceMatrix.array as Float32Array;
       const sMatArr = b.secondaryMesh
@@ -1611,45 +1613,67 @@ export function createBiomeProps(
         ? (b.coloredMesh.instanceColor.array as Float32Array)
         : null;
 
+      let bucketDirty = forceRewrite;
       let visCount = 0;
       for (let i = 0; i < b.count; i++) {
         if (b.smashed[i]) {
-          b.visSlot[i] = -1;
+          if (b.visSlot[i] !== -1) {
+            b.visSlot[i] = -1;
+            bucketDirty = true;
+          }
           continue;
         }
         const dOff = i * 3;
         const dot = b.dirs[dOff] * cx + b.dirs[dOff + 1] * cy + b.dirs[dOff + 2] * cz;
         if (dot < minDot) {
-          b.visSlot[i] = -1;
+          if (b.visSlot[i] !== -1) {
+            b.visSlot[i] = -1;
+            bucketDirty = true;
+          }
           continue;
         }
 
         const slot = visCount++;
-        b.visSlot[i] = slot;
-
-        const mSrc = i * 16;
-        const mDst = slot * 16;
-        for (let k = 0; k < 16; k++) {
-          const val = b.matrices[mSrc + k];
-          pMatArr[mDst + k] = val;
-          if (sMatArr) sMatArr[mDst + k] = val;
+        if (b.visSlot[i] !== slot) {
+          b.visSlot[i] = slot;
+          bucketDirty = true;
         }
-        if (colArr) {
-          const cDst = slot * 3;
-          colArr[cDst + 0] = b.colors[dOff + 0];
-          colArr[cDst + 1] = b.colors[dOff + 1];
-          colArr[cDst + 2] = b.colors[dOff + 2];
+        if (bucketDirty) {
+          const mSrc = i * 16;
+          const mDst = slot * 16;
+          for (let k = 0; k < 16; k++) {
+            const val = b.matrices[mSrc + k];
+            pMatArr[mDst + k] = val;
+            if (sMatArr) sMatArr[mDst + k] = val;
+          }
+          if (colArr) {
+            const cDst = slot * 3;
+            colArr[cDst + 0] = b.colors[dOff + 0];
+            colArr[cDst + 1] = b.colors[dOff + 1];
+            colArr[cDst + 2] = b.colors[dOff + 2];
+          }
         }
       }
 
+      const countChanged = visCount !== prevVisCount;
       b.primaryMesh.count = visCount;
-      b.primaryMesh.instanceMatrix.needsUpdate = true;
       if (b.secondaryMesh) {
         b.secondaryMesh.count = visCount;
-        b.secondaryMesh.instanceMatrix.needsUpdate = true;
       }
-      if (b.coloredMesh?.instanceColor) {
-        b.coloredMesh.instanceColor.needsUpdate = true;
+      if ((bucketDirty || countChanged) && visCount > 0) {
+        b.primaryMesh.instanceMatrix.clearUpdateRanges();
+        b.primaryMesh.instanceMatrix.addUpdateRange(0, visCount * 16);
+        b.primaryMesh.instanceMatrix.needsUpdate = true;
+        if (b.secondaryMesh) {
+          b.secondaryMesh.instanceMatrix.clearUpdateRanges();
+          b.secondaryMesh.instanceMatrix.addUpdateRange(0, visCount * 16);
+          b.secondaryMesh.instanceMatrix.needsUpdate = true;
+        }
+        if (b.coloredMesh?.instanceColor) {
+          b.coloredMesh.instanceColor.clearUpdateRanges();
+          b.coloredMesh.instanceColor.addUpdateRange(0, visCount * 3);
+          b.coloredMesh.instanceColor.needsUpdate = true;
+        }
       }
     }
   };
@@ -1678,9 +1702,13 @@ export function createBiomeProps(
     if (activeSlot >= 0) {
       bucket.visSlot[entry.index] = -1;
       bucket.primaryMesh.setMatrixAt(activeSlot, zeroMatrix);
+      bucket.primaryMesh.instanceMatrix.clearUpdateRanges();
+      bucket.primaryMesh.instanceMatrix.addUpdateRange(activeSlot * 16, 16);
       bucket.primaryMesh.instanceMatrix.needsUpdate = true;
       if (bucket.secondaryMesh) {
         bucket.secondaryMesh.setMatrixAt(activeSlot, zeroMatrix);
+        bucket.secondaryMesh.instanceMatrix.clearUpdateRanges();
+        bucket.secondaryMesh.instanceMatrix.addUpdateRange(activeSlot * 16, 16);
         bucket.secondaryMesh.instanceMatrix.needsUpdate = true;
       }
     }
@@ -1765,6 +1793,9 @@ export function createBiomeProps(
     }
     splinterMesh.instanceMatrix.needsUpdate = true;
     smashedHistory.length = 0;
+    for (let bIdx = 0; bIdx < allBuckets.length; bIdx++) {
+      allBuckets[bIdx].visSlot.fill(-1);
+    }
     visDirty = true;
     updateVisibility(lastCamDir, lastCamDist, lastBallRadius);
   };
@@ -1938,6 +1969,10 @@ export class EnergyOrbManager {
 
   private readonly orbs: OrbRecord[] = [];
   private readonly orbBaseColors = new Float32Array(ENERGY_ORB_COUNT * 3);
+  private readonly orbGridDim = 14;
+  private readonly orbGridScale = 6.5; // ~87u cell width on unit sphere
+  private readonly orbBuckets: number[][] = Array.from({ length: 14 * 14 * 14 }, () => []);
+  private readonly orbCellIdx = new Int16Array(ENERGY_ORB_COUNT).fill(-1);
   private readonly nearbyScratch: ObstacleCollider[] = [];
   private rng = seededRandom(9941);
   private orbsVisDirty = true;
@@ -2058,6 +2093,7 @@ export class EnergyOrbManager {
         beamQz: this._beamQuat.z,
         beamQw: this._beamQuat.w,
       });
+      this.updateOrbBucket(i, dir);
 
       color.setHSL(0.49 + (this.rng() - 0.5) * 0.06, 0.92, 0.62);
       this.orbBaseColors[i * 3 + 0] = color.r;
@@ -2089,6 +2125,34 @@ export class EnergyOrbManager {
     }
   }
 
+  private quantizeOrbCoord(v: number): number {
+    const q = Math.floor((v + 1.05) * this.orbGridScale);
+    return q < 0 ? 0 : q >= this.orbGridDim ? this.orbGridDim - 1 : q;
+  }
+
+  private orbCellIndex(dir: Vec3): number {
+    const ix = this.quantizeOrbCoord(dir.x);
+    const iy = this.quantizeOrbCoord(dir.y);
+    const iz = this.quantizeOrbCoord(dir.z);
+    return (ix * this.orbGridDim + iy) * this.orbGridDim + iz;
+  }
+
+  private updateOrbBucket(orbIdx: number, dir: Vec3): void {
+    const newCell = this.orbCellIndex(dir);
+    const oldCell = this.orbCellIdx[orbIdx];
+    if (oldCell === newCell) return;
+    if (oldCell >= 0) {
+      const oldList = this.orbBuckets[oldCell];
+      const pos = oldList.indexOf(orbIdx);
+      if (pos >= 0) {
+        const last = oldList.pop()!;
+        if (pos < oldList.length) oldList[pos] = last;
+      }
+    }
+    this.orbBuckets[newCell].push(orbIdx);
+    this.orbCellIdx[orbIdx] = newCell;
+  }
+
   public setOrbAt(index: number, dir: Vec3): void {
     const orb = this.orbs[index];
     if (!orb) return;
@@ -2112,6 +2176,7 @@ export class EnergyOrbManager {
     orb.beamQz = this._beamQuat.z;
     orb.beamQw = this._beamQuat.w;
     orb.pendingUntil = 0;
+    this.updateOrbBucket(index, orb.dir);
     this.orbsVisDirty = true;
   }
 
@@ -2298,8 +2363,8 @@ export class EnergyOrbManager {
         camUnitDir.y * this.lastOrbCamDir.y +
         camUnitDir.z * this.lastOrbCamDir.z;
       if (
-        camDot < 0.99998 ||
-        Math.abs((camDistFromCenter ?? 0) - this.lastOrbCamDist) > 0.5
+        camDot < 0.9994 ||
+        Math.abs((camDistFromCenter ?? 0) - this.lastOrbCamDist) > 2.0
       ) {
         beamOrColorDirty = true;
       }
@@ -2373,11 +2438,25 @@ export class EnergyOrbManager {
     this.orbMesh.count = visIdx;
     this.beamMesh.count = visIdx;
     this.haloMesh.count = haloIdx;
-    this.orbMesh.instanceMatrix.needsUpdate = true;
-    this.haloMesh.instanceMatrix.needsUpdate = true;
-    if (beamOrColorDirty) {
-      if (this.orbMesh.instanceColor) this.orbMesh.instanceColor.needsUpdate = true;
-      this.beamMesh.instanceMatrix.needsUpdate = true;
+    if (visIdx > 0) {
+      this.orbMesh.instanceMatrix.clearUpdateRanges();
+      this.orbMesh.instanceMatrix.addUpdateRange(0, visIdx * 16);
+      this.orbMesh.instanceMatrix.needsUpdate = true;
+      if (beamOrColorDirty) {
+        if (this.orbMesh.instanceColor) {
+          this.orbMesh.instanceColor.clearUpdateRanges();
+          this.orbMesh.instanceColor.addUpdateRange(0, visIdx * 3);
+          this.orbMesh.instanceColor.needsUpdate = true;
+        }
+        this.beamMesh.instanceMatrix.clearUpdateRanges();
+        this.beamMesh.instanceMatrix.addUpdateRange(0, visIdx * 16);
+        this.beamMesh.instanceMatrix.needsUpdate = true;
+      }
+    }
+    if (haloIdx > 0) {
+      this.haloMesh.instanceMatrix.clearUpdateRanges();
+      this.haloMesh.instanceMatrix.addUpdateRange(0, haloIdx * 16);
+      this.haloMesh.instanceMatrix.needsUpdate = true;
     }
   }
 
@@ -2406,15 +2485,15 @@ export class EnergyOrbManager {
     const minDot = useAngCull ? Math.sqrt(Math.max(0, 1 - maxSin * maxSin)) : -1.0;
 
     let collected = 0;
-    for (let i = 0; i < ENERGY_ORB_COUNT; i++) {
+    const processOrbIndex = (i: number): void => {
       const orb = this.orbs[i];
       if (skipLocalRespawn && orb.pendingUntil && nowSec < orb.pendingUntil) {
-        continue;
+        return;
       }
 
       if (useAngCull) {
         const d = ballDir.x * orb.dir.x + ballDir.y * orb.dir.y + ballDir.z * orb.dir.z;
-        if (d < minDot) continue;
+        if (d < minDot) return;
       }
 
       const wx = bx - orb.worldX;
@@ -2455,24 +2534,56 @@ export class EnergyOrbManager {
           const newOrbR = newGroundR + ENERGY_ORB_RADIUS + 0.36;
           this._dir.set(newDir.x, newDir.y, newDir.z);
           this._beamQuat.setFromUnitVectors(this._up, this._dir);
-          const bx = newDir.x * newOrbR;
-          const by = newDir.y * newOrbR;
-          const bz = newDir.z * newOrbR;
+          const nx = newDir.x * newOrbR;
+          const ny = newDir.y * newOrbR;
+          const nz = newDir.z * newOrbR;
           orb.dir = newDir;
           orb.groundR = newGroundR;
           orb.phase = this.rng() * Math.PI * 2;
-          orb.worldX = bx;
-          orb.worldY = by;
-          orb.worldZ = bz;
-          orb.baseX = bx;
-          orb.baseY = by;
-          orb.baseZ = bz;
+          orb.worldX = nx;
+          orb.worldY = ny;
+          orb.worldZ = nz;
+          orb.baseX = nx;
+          orb.baseY = ny;
+          orb.baseZ = nz;
           orb.beamQx = this._beamQuat.x;
           orb.beamQy = this._beamQuat.y;
           orb.beamQz = this._beamQuat.z;
           orb.beamQw = this._beamQuat.w;
+          this.updateOrbBucket(i, newDir);
           this.orbsVisDirty = true;
         }
+      }
+    };
+
+    const gridRing = Math.ceil((baseTouchDist + 2) / 86);
+    if (gridRing <= 3) {
+      const cx = this.quantizeOrbCoord(ballDir.x);
+      const cy = this.quantizeOrbCoord(ballDir.y);
+      const cz = this.quantizeOrbCoord(ballDir.z);
+      const xMin = Math.max(0, cx - gridRing);
+      const xMax = Math.min(this.orbGridDim - 1, cx + gridRing);
+      const yMin = Math.max(0, cy - gridRing);
+      const yMax = Math.min(this.orbGridDim - 1, cy + gridRing);
+      const zMin = Math.max(0, cz - gridRing);
+      const zMax = Math.min(this.orbGridDim - 1, cz + gridRing);
+
+      for (let ix = xMin; ix <= xMax; ix++) {
+        const ixBase = ix * this.orbGridDim;
+        for (let iy = yMin; iy <= yMax; iy++) {
+          const ixyBase = (ixBase + iy) * this.orbGridDim;
+          for (let iz = zMin; iz <= zMax; iz++) {
+            const list = this.orbBuckets[ixyBase + iz];
+            for (let k = list.length - 1; k >= 0; k--) {
+              const orbIdx = list[k];
+              if (orbIdx !== undefined) processOrbIndex(orbIdx);
+            }
+          }
+        }
+      }
+    } else {
+      for (let i = 0; i < ENERGY_ORB_COUNT; i++) {
+        processOrbIndex(i);
       }
     }
     return collected;

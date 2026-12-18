@@ -20,7 +20,9 @@ import {
   saveDisplaySettings,
 } from './world/performanceSettings';
 import { computeJoystickOutput, formatOrbCount, formatOrdinalRank } from './world/terrainMath';
-import { WorldEngine } from './world/WorldEngine';
+import { SoloVictoryInfo, WorldEngine } from './world/WorldEngine';
+
+const IS_ITCH_SINGLEPLAYER = import.meta.env.VITE_ITCH_SINGLEPLAYER === 'true';
 
 const INITIAL_JOYSTICK: ActiveJoystickState = {
   active: false,
@@ -77,6 +79,8 @@ export default function App() {
   const [opponents, setOpponents] = useState<MatchedOpponentInfo[]>([]);
   const [mpError, setMpError] = useState<string | null>(null);
   const [mpNotice, setMpNotice] = useState<string | null>(null);
+  const [awaitingStart, setAwaitingStart] = useState(true);
+  const [victoryInfo, setVictoryInfo] = useState<SoloVictoryInfo | null>(null);
 
   const soloResetTimerRef = useRef<number | null>(null);
   const soloResetRafRef = useRef<number>(0);
@@ -103,6 +107,8 @@ export default function App() {
     joyPointerIdRef.current = null;
     setJoystickState(INITIAL_JOYSTICK);
     setSettingsOpen(false);
+    setVictoryInfo(null);
+    setAwaitingStart(true);
     setLoadingMessage(message);
     setIsLoading(true);
     document.body.dataset.state = 'loading';
@@ -135,7 +141,7 @@ export default function App() {
     document.addEventListener('fullscreenchange', onFullscreenChange);
 
     const connectWs = () => {
-      if (unmounted) return;
+      if (unmounted || IS_ITCH_SINGLEPLAYER) return;
       setWsStatus('connecting');
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const ws = new WebSocket(`${proto}//${window.location.host}/ws`);
@@ -184,6 +190,8 @@ export default function App() {
           setMpError(null);
           setMpNotice(msg.reason ?? 'Matched! Waiting for all players to load...');
           setSettingsOpen(false);
+          setVictoryInfo(null);
+          setAwaitingStart(true);
           setInMatch(true);
           setOpponents(
             msg.players
@@ -338,7 +346,9 @@ export default function App() {
       };
     };
 
-    connectWs();
+    if (!IS_ITCH_SINGLEPLAYER) {
+      connectWs();
+    }
 
     return () => {
       unmounted = true;
@@ -402,6 +412,15 @@ export default function App() {
           onSoloPlayerDied: () => {
             soloResetRef.current('Loading World...');
           },
+          onSoloVictory: (info) => {
+            setSettingsOpen(false);
+            setMpOpen(false);
+            setAwaitingStart(false);
+            setVictoryInfo(info);
+          },
+          onSoloVictoryReset: () => {
+            soloResetRef.current('Loading World...');
+          },
         });
 
         interval = window.setInterval(() => {
@@ -410,14 +429,25 @@ export default function App() {
           const mins = Math.floor(snap.elapsedTime / 60);
           const secs = Math.floor(snap.elapsedTime % 60);
           const timeStr = `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
-          setHud({
+          const nextHud = {
             diameter: snap.ballDiameter.toFixed(1),
             timeStr,
             speed: snap.speed.toFixed(1),
             orbs: formatOrbCount(snap.collectedOrbs),
             biggest: formatOrdinalRank(snap.biggestRank),
             balls: snap.totalBallsCount,
-          });
+          };
+          setAwaitingStart((prev) => (prev === snap.awaitingStart ? prev : snap.awaitingStart));
+          setHud((prev) =>
+            prev.diameter === nextHud.diameter &&
+            prev.timeStr === nextHud.timeStr &&
+            prev.speed === nextHud.speed &&
+            prev.orbs === nextHud.orbs &&
+            prev.biggest === nextHud.biggest &&
+            prev.balls === nextHud.balls
+              ? prev
+              : nextHud,
+          );
         }, GENERAL_UPDATE_INTERVAL_SEC * 1000);
 
         const minHoldMs = autostart ? 0 : 450;
@@ -655,6 +685,7 @@ export default function App() {
         open={settingsOpen}
         isFullscreen={isFullscreen}
         inMatch={inMatch}
+        hideMultiplayer={IS_ITCH_SINGLEPLAYER}
         displaySettings={displaySettings}
         audioSettings={audioSettings}
         onUpdateDisplaySettings={handleUpdateDisplaySettings}
@@ -672,21 +703,77 @@ export default function App() {
       />
 
       {/* Compact Multiplayer Code Matchmaking Popover */}
-      <MultiplayerWindow
-        open={mpOpen}
-        wsStatus={wsStatus}
-        myCode={myCode}
-        inMatch={inMatch}
-        opponents={opponents}
-        errorMsg={mpError}
-        noticeMsg={mpNotice}
-        onClose={() => setMpOpen(false)}
-        onJoinByCode={handleJoinByCode}
-        onLeaveMatch={handleLeaveMatch}
-      />
+      {!IS_ITCH_SINGLEPLAYER && (
+        <MultiplayerWindow
+          open={mpOpen}
+          wsStatus={wsStatus}
+          myCode={myCode}
+          inMatch={inMatch}
+          opponents={opponents}
+          errorMsg={mpError}
+          noticeMsg={mpNotice}
+          onClose={() => setMpOpen(false)}
+          onJoinByCode={handleJoinByCode}
+          onLeaveMatch={handleLeaveMatch}
+        />
+      )}
 
       {/* Dynamic floating joystick rendered at touch coordinates */}
       <DynamicJoystick state={joystickState} />
+
+      {/* Idle start prompt before player presses first movement key / joystick */}
+      {!isLoading && !victoryInfo && awaitingStart && !settingsOpen && !mpOpen && (
+        <div
+          data-testid="idle-start-hint"
+          className="fixed bottom-6 [@media(max-height:520px)]:bottom-3 left-1/2 -translate-x-1/2 z-20 pointer-events-none select-none text-center px-3 whitespace-nowrap"
+        >
+          <p className="text-xs sm:text-sm font-bold tracking-[0.14em] uppercase text-white/95 drop-shadow-[0_2px_6px_rgba(0,0,0,0.95)]">
+            Press WASD / Arrow Keys or Drag to Start
+          </p>
+        </div>
+      )}
+
+      {/* Cinematic Last-Ball Victory Overlay */}
+      {victoryInfo && (
+        <div
+          data-testid="victory-banner"
+          className="fixed inset-0 z-40 pointer-events-none select-none flex flex-col justify-between overflow-hidden"
+        >
+          <div className="h-10 sm:h-14 bg-gradient-to-b from-black/85 via-black/45 to-transparent" />
+
+          <div className="relative flex flex-col items-center justify-center px-4 text-center animate-victory-in">
+            <div className="absolute -inset-x-24 -inset-y-12 bg-[radial-gradient(ellipse_at_center,rgba(251,191,36,0.22)_0%,rgba(20,184,166,0.12)_45%,transparent_72%)]" />
+            <p className="relative text-[11px] sm:text-xs font-extrabold tracking-[0.34em] uppercase text-amber-300 drop-shadow-[0_2px_8px_rgba(0,0,0,0.95)] mb-1">
+              Last Ball Standing
+            </p>
+            <h1 className="relative text-4xl sm:text-6xl font-black tracking-[0.12em] uppercase bg-gradient-to-b from-amber-100 via-amber-300 to-emerald-300 bg-clip-text text-transparent drop-shadow-[0_4px_20px_rgba(0,0,0,0.85)]">
+              Victory
+            </h1>
+            <div className="relative mt-2 flex items-center gap-4 text-xs sm:text-sm font-bold tracking-wide text-white/95 drop-shadow-[0_2px_6px_rgba(0,0,0,0.95)] tabular-nums">
+              <span>Diameter {victoryInfo.diameter.toFixed(1)}</span>
+              <span className="text-amber-300/75">•</span>
+              <span>Orbs {formatOrbCount(victoryInfo.orbs)}</span>
+              <span className="text-amber-300/75">•</span>
+              <span>
+                Time{' '}
+                {`${Math.floor(victoryInfo.elapsedTime / 60)
+                  .toString()
+                  .padStart(2, '0')}:${Math.floor(victoryInfo.elapsedTime % 60)
+                  .toString()
+                  .padStart(2, '0')}`}
+              </span>
+            </div>
+            <div className="relative mt-3 w-48 sm:w-64 h-1 rounded-full bg-white/20 overflow-hidden shadow-[0_0_12px_rgba(0,0,0,0.7)]">
+              <div className="w-full h-full bg-gradient-to-r from-amber-300 to-emerald-300 animate-victory-countdown" />
+            </div>
+            <p className="relative mt-1.5 text-[10px] sm:text-[11px] font-semibold tracking-[0.2em] uppercase text-teal-100/85 drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">
+              Starting New Round...
+            </p>
+          </div>
+
+          <div className="h-10 sm:h-14 bg-gradient-to-t from-black/85 via-black/45 to-transparent" />
+        </div>
+      )}
 
       {/* Simple Game Launch Loading Screen */}
       <div

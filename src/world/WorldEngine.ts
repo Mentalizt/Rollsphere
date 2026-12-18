@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { AIBallManager } from './aiBalls';
 import { AudioEngine } from './AudioEngine';
@@ -65,11 +64,13 @@ import {
   dotVec3,
   getBiomeWeights,
   halveBallDiameter,
+  hasMovementInput,
   normalizeVec3,
   ObstacleCollider,
   parallelTransport,
   pickSafeMeteorTargetDir,
   resolveBallPairInteraction,
+  shouldTriggerLastBallVictory,
   snapShadowTargetToTexelGrid,
   SpatialColliderGrid,
   stepBallPhysics,
@@ -84,6 +85,15 @@ import type {
 } from './multiplayerTypes';
 import { TrailSystem } from './trailSystem';
 
+const VICTORY_CINEMATIC_DURATION_SEC = 4.2;
+
+export interface SoloVictoryInfo {
+  diameter: number;
+  orbs: number;
+  elapsedTime: number;
+  durationSec: number;
+}
+
 export interface MultiplayerWorldCallbacks {
   onSendPlayerState?: (state: {
     epoch: number;
@@ -95,6 +105,8 @@ export interface MultiplayerWorldCallbacks {
   onCollectOrbs?: (indices: number[], dir: Vec3, radius: number) => void;
   onSmashObstacles?: (ids: number[], impactDir: Vec3) => void;
   onSoloPlayerDied?: () => void;
+  onSoloVictory?: (info: SoloVictoryInfo) => void;
+  onSoloVictoryReset?: () => void;
 }
 
 export interface WorldSnapshot {
@@ -119,6 +131,8 @@ export interface WorldSnapshot {
   elapsedTime: number;
   skyDomeScale: number;
   activeMeteorsCount: number;
+  awaitingStart: boolean;
+  victoryActive: boolean;
 }
 
 export class WorldEngine {
@@ -148,6 +162,7 @@ export class WorldEngine {
   private readonly contactShadowMat: THREE.MeshBasicMaterial;
   private readonly contactShadowMesh: THREE.Mesh;
 
+  private readonly ambientLight: THREE.AmbientLight;
   private readonly sunLight: THREE.DirectionalLight;
   private readonly hemiLight: THREE.HemisphereLight;
   private readonly rimLight: THREE.DirectionalLight;
@@ -240,6 +255,13 @@ export class WorldEngine {
   private lastTimeMs = 0;
   private nextFrameDueMs = 0;
   private elapsedSimTime = 0;
+  private visualTimeSec = 0;
+  private awaitingFirstMove = true;
+  private victoryActive = false;
+  private victoryElapsed = 0;
+  private victoryBurstAccum = 0;
+  private victoryResetFired = false;
+  private baseCameraFov = 56;
   private generalTickAccum = GENERAL_UPDATE_INTERVAL_SEC;
   private camDistFromCenter = BASE_CAM_DISTANCE + PLANET_BASE_RADIUS;
   private readonly _camUnitDir: Vec3 = { x: 0, y: 0, z: 1 };
@@ -252,6 +274,10 @@ export class WorldEngine {
   private pendingResize = false;
   private pausedResizeRaf = 0;
   private readonly fullscreenResizeTimers: number[] = [];
+  private readonly _sunBaseColor = new THREE.Color(0xfff1d6);
+  private readonly _victorySunColor = new THREE.Color(0xffe194);
+  private readonly _cinFwd = new THREE.Vector3();
+  private readonly _cinRight = new THREE.Vector3();
 
   // Pre-allocated scratch math objects (zero GC in tick)
   private readonly _up = new THREE.Vector3();
@@ -312,7 +338,7 @@ export class WorldEngine {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = 1.12;
 
     // 512x512 PCFShadowMap tuned for crisp spherical terrain & obstacle shadows
     this.renderer.shadowMap.enabled = this.shadowSettings.enabled;
@@ -339,11 +365,6 @@ export class WorldEngine {
     this.scene.background = fogColor.clone();
     this.scene.fog = new THREE.FogExp2(0x06161a, fogDensity);
 
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    this.scene.environmentIntensity = 0.07;
-    pmrem.dispose();
-
     this.camera = new THREE.PerspectiveCamera(56, width / height, 0.25, 4200);
     this.applyRendererSize();
 
@@ -351,7 +372,10 @@ export class WorldEngine {
     this.skyDome = new ProceduralSkyDome();
     this.scene.add(this.skyDome.group);
 
-    this.hemiLight = new THREE.HemisphereLight(0x8be2dc, 0x16221a, 0.26);
+    this.ambientLight = new THREE.AmbientLight(0xaadede, 0.44);
+    this.scene.add(this.ambientLight);
+
+    this.hemiLight = new THREE.HemisphereLight(0x9eeae4, 0x355044, 0.48);
     this.scene.add(this.hemiLight);
 
     this.sunLight = new THREE.DirectionalLight(0xfff1d6, 3.4);
@@ -374,7 +398,7 @@ export class WorldEngine {
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
-    this.rimLight = new THREE.DirectionalLight(0x5eead4, 0.06);
+    this.rimLight = new THREE.DirectionalLight(0x7ef2e2, 0.18);
     this.rimLight.position.set(-480, -320, -450);
     this.scene.add(this.rimLight);
 
@@ -492,6 +516,7 @@ export class WorldEngine {
       __WORLD_SPAWN_PREDATOR__?: () => void;
       __WORLD_TELEPORT_DIR__?: (dir: Vec3) => void;
       __WORLD_TRIGGER_EASTER_EGG__?: () => void;
+      __WORLD_FORCE_VICTORY__?: () => void;
       __WORLD_DEBUG__?: () => Record<string, unknown>;
     };
     dbgWin.__WORLD_SNAPSHOT__ = () => this.getSnapshot();
@@ -589,6 +614,9 @@ export class WorldEngine {
       this.renderer.render(this.scene, this.camera);
     };
     dbgWin.__WORLD_TELEPORT_DIR__ = (dir: Vec3) => {
+      if (!dir || !Number.isFinite(dir.x) || !Number.isFinite(dir.y) || !Number.isFinite(dir.z)) {
+        return;
+      }
       const nd = normalizeVec3(dir);
       const gR = terrainRadiusAt(nd.x, nd.y, nd.z);
       const ref: Vec3 = Math.abs(nd.y) < 0.9 ? { x: 0, y: 1, z: 0 } : { x: 1, y: 0, z: 0 };
@@ -612,6 +640,16 @@ export class WorldEngine {
       this.renderer.render(this.scene, this.camera);
     };
     dbgWin.__WORLD_TRIGGER_EASTER_EGG__ = () => this.triggerGrowthBoostEasterEgg();
+    dbgWin.__WORLD_FORCE_VICTORY__ = () => {
+      if (this.multiplayerActive) return;
+      this.awaitingFirstMove = false;
+      const agents = this.aiBalls.getAgentsReadonly();
+      for (let i = 0; i < agents.length; i++) {
+        agents[i].alive = false;
+      }
+      this.aiBalls.syncMeshes(this._camUnitDir, this.camDistFromCenter);
+      this.enterVictoryState();
+    };
     dbgWin.__WORLD_DEBUG__ = () => {
       const nonHeroDims: Record<string, number[]> = {};
       const heroDims: number[][] = [];
@@ -723,6 +761,8 @@ export class WorldEngine {
       elapsedTime: this.elapsedSimTime,
       skyDomeScale: this.skyDomeScale,
       activeMeteorsCount: this.meteorSystem.getActiveMeteorCount(),
+      awaitingStart: this.awaitingFirstMove,
+      victoryActive: this.victoryActive,
     };
   }
 
@@ -854,6 +894,12 @@ export class WorldEngine {
   }): void {
     this.setPaused(true);
     this.multiplayerActive = true;
+    this.awaitingFirstMove = true;
+    this.visualTimeSec = 0;
+    this.victoryActive = false;
+    this.victoryElapsed = 0;
+    this.victoryBurstAccum = 0;
+    this.victoryResetFired = false;
     this.matchSeq = payload.matchSeq ?? this.matchSeq + 1;
     this.selfPlayerId = payload.selfPlayerId;
     this.elapsedSimTime = payload.elapsedTime;
@@ -864,6 +910,9 @@ export class WorldEngine {
     this.collisionCount = 0;
     this.smashedTreesCount = 0;
     this.lastGrowthTier = 0;
+    this.sunLight.color.copy(this._sunBaseColor);
+    this.camera.fov = this.baseCameraFov;
+    this.camera.updateProjectionMatrix();
     this.meteorSystem.reset();
 
     this.propsAsset.restoreAllObstacles();
@@ -930,6 +979,15 @@ export class WorldEngine {
   }): void {
     if (!this.multiplayerActive || this.paused) return;
     if (payload.matchSeq !== undefined && payload.matchSeq !== this.matchSeq) return;
+    if (
+      this.awaitingFirstMove &&
+      (payload.elapsedTime > 0.001 ||
+        payload.players.some(
+          (pl) => Math.hypot(pl.velTan.x, pl.velTan.y, pl.velTan.z) > 0.05,
+        ))
+    ) {
+      this.awaitingFirstMove = false;
+    }
     this.elapsedSimTime = payload.elapsedTime;
     this.aiBalls.applyServerSnapshots(payload.ai, SERVER_TICK_INTERVAL_SEC);
 
@@ -1427,10 +1485,11 @@ export class WorldEngine {
     if (aspect < 1) {
       const targetHorizHalfTan = Math.tan(THREE.MathUtils.degToRad(74) * 0.5);
       const vFovRad = 2 * Math.atan(targetHorizHalfTan / Math.max(0.45, aspect));
-      this.camera.fov = Math.min(88, Math.max(56, THREE.MathUtils.radToDeg(vFovRad)));
+      this.baseCameraFov = Math.min(88, Math.max(56, THREE.MathUtils.radToDeg(vFovRad)));
     } else {
-      this.camera.fov = 56;
+      this.baseCameraFov = 56;
     }
+    this.camera.fov = this.baseCameraFov;
     this.camera.updateProjectionMatrix();
     return true;
   }
@@ -1460,6 +1519,12 @@ export class WorldEngine {
 
   public resetWorld(): void {
     this.elapsedSimTime = 0;
+    this.visualTimeSec = 0;
+    this.awaitingFirstMove = true;
+    this.victoryActive = false;
+    this.victoryElapsed = 0;
+    this.victoryBurstAccum = 0;
+    this.victoryResetFired = false;
     this.nextFrameDueMs = 0;
     this.generalTickAccum = GENERAL_UPDATE_INTERVAL_SEC;
     this.nextMeteorAt = METEOR_START_TIME_SEC;
@@ -1467,6 +1532,9 @@ export class WorldEngine {
     this.collisionCount = 0;
     this.smashedTreesCount = 0;
     this.lastGrowthTier = 0;
+    this.sunLight.color.copy(this._sunBaseColor);
+    this.camera.fov = this.baseCameraFov;
+    this.camera.updateProjectionMatrix();
     this.audio.stopAndResetRolling();
     this.meteorSystem.reset();
     this.propsAsset.restoreAllObstacles();
@@ -1676,11 +1744,18 @@ export class WorldEngine {
 
     const dayFactor = THREE.MathUtils.smoothstep(sunElev, -0.22, 0.28);
     const sunHorizonFade = THREE.MathUtils.smoothstep(sunElev, -0.14, 0.08);
-    const stormSunDim = 1 - localRain * 0.28;
-    this.sunLight.intensity = (0.04 + (0.31 + dayFactor * 3.15) * sunHorizonFade) * stormSunDim;
+    const stormSunDim = 1 - localRain * 0.26;
+    const victoryWarm = this.victoryActive ? Math.min(1, this.victoryElapsed / 0.6) : 0;
+    this.sunLight.color.copy(this._sunBaseColor).lerp(this._victorySunColor, victoryWarm * 0.42);
+    this.sunLight.intensity =
+      (0.11 + (0.34 + dayFactor * 3.05) * sunHorizonFade + victoryWarm * 0.45) * stormSunDim;
+    this.ambientLight.intensity =
+      (0.46 - dayFactor * 0.08 + victoryWarm * 0.08) * (1 - localRain * 0.18);
     this.hemiLight.position.copy(this._up);
-    this.hemiLight.intensity = (0.14 + dayFactor * 0.14) * (1 - localRain * 0.22);
-    this.rimLight.intensity = 0.02 + dayFactor * 0.05;
+    this.hemiLight.intensity =
+      (0.42 + dayFactor * 0.22 + victoryWarm * 0.10) * (1 - localRain * 0.18);
+    this.rimLight.position.copy(this.sunDir).multiplyScalar(-800);
+    this.rimLight.intensity = 0.16 + dayFactor * 0.08 + victoryWarm * 0.12;
     this.trailSystem.setLighting(
       this.sunDir,
       this.sunLight.intensity,
@@ -1688,16 +1763,38 @@ export class WorldEngine {
     );
 
     this.computeChaseBasis();
-    const cosP = Math.cos(this.camPitch);
-    const sinP = Math.sin(this.camPitch);
+    const orbitYaw = this.victoryActive ? this.victoryElapsed * 0.72 : 0;
+    const orbitPitchLift = this.victoryActive
+      ? 0.14 * Math.sin(Math.min(1, this.victoryElapsed / 1.4) * Math.PI * 0.5)
+      : 0;
+    const effPitch = this.camPitch + orbitPitchLift;
+    const cosP = Math.cos(effPitch);
+    const sinP = Math.sin(effPitch);
     // In portrait mode, pull camera subtly closer to match vertical ball scale while wider FOV expands left-to-right view
     const portraitScale = this.camera.aspect < 1 ? 0.74 + this.camera.aspect * 0.26 : 1.0;
+    const victoryPullback = this.victoryActive
+      ? 1.14 + 0.18 * Math.sin(Math.min(1, this.victoryElapsed / 1.8) * Math.PI * 0.5)
+      : 1.0;
     const camDist =
-      (BASE_CAM_DISTANCE + (this.visualBallRadius - BALL_RADIUS_UNITS) * 4.2) * portraitScale;
+      (BASE_CAM_DISTANCE + (this.visualBallRadius - BALL_RADIUS_UNITS) * 4.2) *
+      portraitScale *
+      victoryPullback;
+
+    if (this.victoryActive) {
+      const cosY = Math.cos(orbitYaw);
+      const sinY = Math.sin(orbitYaw);
+      this._cinFwd
+        .copy(this._fwd)
+        .multiplyScalar(cosY)
+        .addScaledVector(this._right, sinY)
+        .normalize();
+    } else {
+      this._cinFwd.copy(this._fwd);
+    }
 
     this._desiredCamPos
       .copy(this._ballPos)
-      .addScaledVector(this._fwd, -camDist * cosP)
+      .addScaledVector(this._cinFwd, -camDist * cosP)
       .addScaledVector(this._up, camDist * sinP + 1.45 * this.visualBallRadius);
 
     const camDistFromCenter = this._desiredCamPos.length();
@@ -1709,8 +1806,8 @@ export class WorldEngine {
 
     this._desiredLook
       .copy(this._ballPos)
-      .addScaledVector(this._up, 0.9 * this.visualBallRadius)
-      .addScaledVector(this._fwd, 4.2 + (this.visualBallRadius - 1) * 1.35);
+      .addScaledVector(this._up, (this.victoryActive ? 1.05 : 0.9) * this.visualBallRadius)
+      .addScaledVector(this._cinFwd, this.victoryActive ? 1.4 : 4.2 + (this.visualBallRadius - 1) * 1.35);
 
     this._camOffsetDes.subVectors(this._desiredCamPos, this._ballPos);
     const desiredOffsetLen = this._camOffsetDes.length() || camDist;
@@ -1786,15 +1883,75 @@ export class WorldEngine {
     const rawDt = (now - this.lastTimeMs) / 1000;
     this.lastTimeMs = now;
     const frameDt = Math.min(Math.max(rawDt, 0.001), 0.05);
+    const victoryClockDt = Math.min(Math.max(rawDt, 0.001), 0.25);
+    const input = this.getEffectiveInput();
+
+    if (this.victoryActive) {
+      this.stepVictoryCinematic(frameDt, victoryClockDt);
+      this.scheduleNextFrame();
+      return;
+    }
+
+    if (this.awaitingFirstMove) {
+      if (hasMovementInput(input.x, input.y)) {
+        this.awaitingFirstMove = false;
+        this.audio.unlock();
+        if (this.multiplayerActive) {
+          this.lastNetSendMs = 0;
+        }
+      } else {
+        this.visualTimeSec += frameDt;
+        this.computeChaseBasis();
+        if (this.multiplayerActive) {
+          this.aiBalls.interpolateServerAgents(frameDt);
+          this.syncRemotePlayers(frameDt);
+        }
+        this.syncBallAndCamera(frameDt, false);
+        this.aiBalls.syncMeshes(this._camUnitDir, this.camDistFromCenter);
+        const rainRes = this.rainSystem.update(
+          this.elapsedSimTime,
+          frameDt,
+          this.simState.dir,
+          this.camera.position,
+          Math.max(this.visualBallRadius, this.aiBalls.getMaxRadius()),
+          this.sunDir,
+        );
+        this.skyDome.setRainIntensity(rainRes.localIntensity);
+        this.audio.updateFrame({
+          dt: frameDt,
+          speed: 0,
+          grounded: this.simState.grounded,
+          ballRadius: this.simState.ballRadius,
+          paused: this.paused,
+          localRainIntensity: rainRes.localIntensity,
+        });
+        this.orbManager.stepVisuals(
+          this.visualTimeSec,
+          frameDt,
+          this._camUnitDir,
+          this.camDistFromCenter,
+        );
+        this.propsAsset.stepEffects(frameDt);
+        this.generalTickAccum += frameDt;
+        if (this.generalTickAccum >= GENERAL_UPDATE_INTERVAL_SEC) {
+          this.generalTickAccum %= GENERAL_UPDATE_INTERVAL_SEC;
+          this.runGeneralPeriodicUpdates(false);
+        }
+        this.renderer.render(this.scene, this.camera);
+        this.scheduleNextFrame();
+        return;
+      }
+    }
+
     const subSteps = Math.min(2, Math.max(1, Math.ceil(frameDt / 0.025)));
     const subDt = frameDt / subSteps;
-    const input = this.getEffectiveInput();
 
     for (let stepIdx = 0; stepIdx < subSteps; stepIdx++) {
       this.elapsedSimTime += subDt;
+      this.visualTimeSec += subDt;
       const oldDir = this.simState.dir;
       this.computeChaseBasis();
-      const playerQueryRing = Math.min(4, Math.max(1, Math.ceil((this.simState.ballRadius + 42) / 56)));
+      const playerQueryRing = Math.min(4, Math.max(1, Math.ceil((this.simState.ballRadius + 24) / 56)));
       this.colliderGrid.queryNearby(this.simState.dir, this.nearbyColliders, playerQueryRing);
 
       this._smashedIdsScratch.length = 0;
@@ -1883,26 +2040,27 @@ export class WorldEngine {
         }
       }
 
-      const playerComp: CompetingBall = {
-        id: 0,
-        alive: true,
-        dir: { ...this.simState.dir },
-        radius: this.simState.radius,
-        ballRadius: this.simState.ballRadius,
-        velTan: { ...this.simState.velTan },
-        collectedOrbs: this.collectedOrbs,
-      };
+      if (stepIdx === subSteps - 1) {
+        const playerComp: CompetingBall = {
+          id: 0,
+          alive: true,
+          dir: { ...this.simState.dir },
+          radius: this.simState.radius,
+          ballRadius: this.simState.ballRadius,
+          velTan: { ...this.simState.velTan },
+          collectedOrbs: this.collectedOrbs,
+        };
 
-      if (!this.multiplayerActive) {
-        // Solo mode: local simulation of all 50 AI balls (with meteor dodge + 0.5s chip rule)
-        const aiOut = this.aiBalls.step(
-          subDt,
-          this.elapsedSimTime,
-          playerComp,
-          this.colliderGrid,
-          this.orbManager,
-          this.meteorSystem.getActiveMeteorThreats(),
-        );
+        if (!this.multiplayerActive) {
+          // Solo mode: simulate AI once per rendered frame (breaks subSteps=2 CPU spiral on PC)
+          const aiOut = this.aiBalls.step(
+            frameDt,
+            this.elapsedSimTime,
+            playerComp,
+            this.colliderGrid,
+            this.orbManager,
+            this.meteorSystem.getActiveMeteorThreats(),
+          );
 
         const colliders = this.propsAsset.colliders;
         for (let s = 0; s < aiOut.smashedTreeIds.length; s++) {
@@ -1965,6 +2123,18 @@ export class WorldEngine {
                 this.simState.radius + (newBallR - this.simState.ballRadius),
               ),
             };
+          }
+          if (
+            shouldTriggerLastBallVictory({
+              playerAlive: true,
+              awaitingFirstMove: this.awaitingFirstMove,
+              victoryActive: this.victoryActive,
+              aliveCompetitorsCount: this.aiBalls.getAliveCount(),
+              wasDefeated: aiOut.playerWasEaten,
+            })
+          ) {
+            this.enterVictoryState();
+            break;
           }
         }
       } else {
@@ -2034,6 +2204,7 @@ export class WorldEngine {
             };
           }
         }
+      }
       }
 
       // Parallel-transport camera forward across spherical surface
@@ -2249,6 +2420,154 @@ export class WorldEngine {
     this.scheduleNextFrame();
   };
 
+  private emitVictoryCelebrationRing(ringRadiusScale = 1.0): void {
+    const dir = this.simState.dir;
+    const centerR = this.simState.radius;
+    const bx = dir.x * centerR;
+    const by = dir.y * centerR;
+    const bz = dir.z * centerR;
+    this.computeChaseBasis();
+    const r = Math.max(2.5, this.visualBallRadius * 1.15 * ringRadiusScale);
+    for (let i = 0; i < 6; i++) {
+      const ang = (i / 6) * Math.PI * 2 + this.victoryElapsed * 1.7;
+      const sx = bx + (this._fwd.x * Math.cos(ang) + this._right.x * Math.sin(ang)) * r;
+      const sy = by + (this._fwd.y * Math.cos(ang) + this._right.y * Math.sin(ang)) * r;
+      const sz = bz + (this._fwd.z * Math.cos(ang) + this._right.z * Math.sin(ang)) * r;
+      this.orbManager.emitBurstSparks(sx, sy, sz, dir);
+    }
+  }
+
+  private enterVictoryState(): void {
+    if (this.victoryActive) return;
+    this.victoryActive = true;
+    this.victoryElapsed = 0;
+    this.victoryBurstAccum = 0;
+    this.victoryResetFired = false;
+    this.keysPressed.clear();
+    this.joystickX = 0;
+    this.joystickY = 0;
+    this.audio.playVictoryFanfare();
+    this.emitVictoryCelebrationRing(1.0);
+    this.mpCallbacks.onSoloVictory?.({
+      diameter: this.simState.ballRadius * 2,
+      orbs: this.collectedOrbs,
+      elapsedTime: this.elapsedSimTime,
+      durationSec: VICTORY_CINEMATIC_DURATION_SEC,
+    });
+  }
+
+  private stepVictoryCinematic(frameDt: number, clockDt = frameDt): void {
+    this.victoryElapsed += clockDt;
+    this.visualTimeSec += frameDt;
+    this.victoryBurstAccum += clockDt;
+
+    if (this.victoryElapsed < 3.4 && this.victoryBurstAccum >= 0.44) {
+      this.victoryBurstAccum = 0;
+      this.emitVictoryCelebrationRing(1.05);
+    }
+
+    // Gently coast the winning ball to a smooth heroic stop along the terrain
+    const oldDir = this.simState.dir;
+    this.computeChaseBasis();
+    const coastRes = stepBallPhysics(this.simState, {
+      inputX: 0,
+      inputY: 0,
+      camForwardTan: { x: this._fwd.x, y: this._fwd.y, z: this._fwd.z },
+      camRightTan: { x: this._right.x, y: this._right.y, z: this._right.z },
+      dt: frameDt,
+      nearbyColliders: [],
+      collectedOrbs: this.collectedOrbs,
+    });
+    this.simState = {
+      ...coastRes.state,
+      velTan: {
+        x: coastRes.state.velTan.x * Math.exp(-1.5 * frameDt),
+        y: coastRes.state.velTan.y * Math.exp(-1.5 * frameDt),
+        z: coastRes.state.velTan.z * Math.exp(-1.5 * frameDt),
+      },
+    };
+
+    const transportedCamFwd = parallelTransport(
+      { x: this.camForwardLocal.x, y: this.camForwardLocal.y, z: this.camForwardLocal.z },
+      oldDir,
+      this.simState.dir,
+    );
+    this.camForwardLocal.set(transportedCamFwd.x, transportedCamFwd.y, transportedCamFwd.z);
+
+    this._dispVec.set(coastRes.displacement.x, coastRes.displacement.y, coastRes.displacement.z);
+    const dispLen = this._dispVec.length();
+    if (dispLen > 1e-6) {
+      this._surfNormal.set(
+        coastRes.surfaceNormal.x,
+        coastRes.surfaceNormal.y,
+        coastRes.surfaceNormal.z,
+      );
+      this._rollAxis.crossVectors(this._surfNormal, this._dispVec);
+      const axisLen = this._rollAxis.length();
+      if (axisLen > 1e-6) {
+        this._rollAxis.divideScalar(axisLen);
+        const angle = dispLen / this.simState.ballRadius;
+        this._deltaQuat.setFromAxisAngle(this._rollAxis, angle);
+        this.ballRotQuat.premultiply(this._deltaQuat).normalize();
+      }
+    }
+
+    // Subtle cinematic FOV breath during victory showcase
+    const fovPulse = Math.sin(Math.min(1, this.victoryElapsed / VICTORY_CINEMATIC_DURATION_SEC) * Math.PI);
+    const targetFov = Math.max(44, this.baseCameraFov - 5.5 * fovPulse);
+    if (Math.abs(this.camera.fov - targetFov) > 0.05) {
+      this.camera.fov = targetFov;
+      this.camera.updateProjectionMatrix();
+    }
+
+    this.trailSystem.update(
+      this.elapsedSimTime,
+      frameDt,
+      this.simState.dir,
+      this.simState.velTan,
+      this.simState.grounded,
+      this.simState.ballRadius,
+    );
+    this.syncBallAndCamera(frameDt, false);
+    this.aiBalls.syncMeshes(this._camUnitDir, this.camDistFromCenter);
+    const rainRes = this.rainSystem.update(
+      this.elapsedSimTime,
+      frameDt,
+      this.simState.dir,
+      this.camera.position,
+      this.visualBallRadius,
+      this.sunDir,
+    );
+    this.skyDome.setRainIntensity(rainRes.localIntensity);
+    this.audio.updateFrame({
+      dt: frameDt,
+      speed: 0,
+      grounded: this.simState.grounded,
+      ballRadius: this.simState.ballRadius,
+      paused: this.paused,
+      localRainIntensity: rainRes.localIntensity,
+    });
+    this.orbManager.stepVisuals(
+      this.visualTimeSec,
+      frameDt,
+      this._camUnitDir,
+      this.camDistFromCenter,
+    );
+    this.propsAsset.stepEffects(frameDt);
+    this.generalTickAccum += frameDt;
+    if (this.generalTickAccum >= GENERAL_UPDATE_INTERVAL_SEC) {
+      this.generalTickAccum %= GENERAL_UPDATE_INTERVAL_SEC;
+      this.runGeneralPeriodicUpdates(false);
+    }
+    this.renderer.render(this.scene, this.camera);
+
+    if (this.victoryElapsed >= VICTORY_CINEMATIC_DURATION_SEC && !this.victoryResetFired) {
+      this.victoryResetFired = true;
+      this.victoryActive = false;
+      this.mpCallbacks.onSoloVictoryReset?.();
+    }
+  }
+
   private scheduleNextFrame(): void {
     if (this.disposed) return;
     if (this.isSoftwareGl) {
@@ -2306,6 +2625,7 @@ export class WorldEngine {
       __WORLD_SPAWN_PREDATOR__?: () => void;
       __WORLD_TELEPORT_DIR__?: (dir: Vec3) => void;
       __WORLD_TRIGGER_EASTER_EGG__?: () => void;
+      __WORLD_FORCE_VICTORY__?: () => void;
       __WORLD_DEBUG__?: () => Record<string, unknown>;
     };
     delete dbgWin.__WORLD_SNAPSHOT__;
@@ -2316,6 +2636,7 @@ export class WorldEngine {
     delete dbgWin.__WORLD_SPAWN_PREDATOR__;
     delete dbgWin.__WORLD_TELEPORT_DIR__;
     delete dbgWin.__WORLD_TRIGGER_EASTER_EGG__;
+    delete dbgWin.__WORLD_FORCE_VICTORY__;
     delete dbgWin.__WORLD_DEBUG__;
 
     this.planetGeo.dispose();
@@ -2336,9 +2657,6 @@ export class WorldEngine {
     this.contactShadowMat.dispose();
     this.contactShadowTex.dispose();
     this.trailSystem.dispose();
-    if (this.scene.environment) {
-      this.scene.environment.dispose();
-    }
     this.renderer.dispose();
     if (this.renderer.domElement.parentElement === this.container) {
       this.container.removeChild(this.renderer.domElement);

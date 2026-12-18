@@ -18,6 +18,15 @@ async function startServer(): Promise<void> {
     res.json({ ok: true });
   });
 
+  app.get('/rollsphere-itch.zip', (_req, res) => {
+    const zipPath = path.resolve(__dirname, 'rollsphere-itch.zip');
+    if (!fs.existsSync(zipPath)) {
+      res.status(404).send('Zip not found');
+      return;
+    }
+    res.download(zipPath, 'rollsphere-itch.zip');
+  });
+
   const coordinator = new MultiplayerCoordinator(true);
   const wss = new WebSocketServer({ server: httpServer, path: '/ws' });
   const aliveSockets = new WeakSet<object>();

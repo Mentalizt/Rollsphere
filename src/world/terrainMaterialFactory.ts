@@ -38,7 +38,6 @@ export function buildBiomeTerrainMaterial(
 
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uBaseRadius = { value: PLANET_BASE_RADIUS };
-    shader.uniforms.uTime = { value: 0 };
     shader.uniforms.uGrassMap = { value: grassMap };
     shader.uniforms.uSnowMap = { value: snowMap };
     shader.uniforms.uDesertMap = { value: desertMap };
@@ -64,7 +63,6 @@ export function buildBiomeTerrainMaterial(
 
     const extraCommon = `
       uniform float uBaseRadius;
-      uniform float uTime;
       uniform sampler2D uGrassMap;
       uniform sampler2D uSnowMap;
       uniform sampler2D uDesertMap;
@@ -74,10 +72,11 @@ export function buildBiomeTerrainMaterial(
       varying vec3 vTerrainWorldNormal;
 
       vec3 triplanarSample(sampler2D tex, vec3 wp, vec3 blendW, float scale) {
-        vec3 cx = texture2D(tex, wp.yz * scale).rgb;
-        vec3 cy = texture2D(tex, wp.xz * scale).rgb;
-        vec3 cz = texture2D(tex, wp.xy * scale).rgb;
-        return cx * blendW.x + cy * blendW.y + cz * blendW.z;
+        vec3 col = vec3(0.0);
+        if (blendW.x > 0.001) col += texture2D(tex, wp.yz * scale).rgb * blendW.x;
+        if (blendW.y > 0.001) col += texture2D(tex, wp.xz * scale).rgb * blendW.y;
+        if (blendW.z > 0.001) col += texture2D(tex, wp.xy * scale).rgb * blendW.z;
+        return col;
       }
 
       // Dual-scale triplanar sampling eliminates tiling repetition across 2000x2000 terrain
@@ -104,8 +103,11 @@ export function buildBiomeTerrainMaterial(
 
     const colorInjection = `
       #include <color_fragment>
-      vec3 nAbs = pow(abs(normalize(vTerrainWorldNormal)), vec3(4.0));
-      vec3 blendW = nAbs / max(0.0001, nAbs.x + nAbs.y + nAbs.z);
+      vec3 wNorm = normalize(vTerrainWorldNormal);
+      vec3 nAbs = wNorm * wNorm;
+      nAbs *= nAbs;
+      vec3 nSum = max(vec3(0.0), nAbs / max(0.0001, nAbs.x + nAbs.y + nAbs.z) - 0.02);
+      vec3 blendW = nSum / max(0.0001, nSum.x + nSum.y + nSum.z);
 
       vec3 wp = vTerrainWorldPos;
       float tElev = length(wp) - uBaseRadius;
@@ -138,7 +140,7 @@ export function buildBiomeTerrainMaterial(
       }
 
       // Steep cliff strata blend on steeper hillsides
-      float cosSlope = clamp(dot(normalize(vTerrainWorldNormal), tDir), 0.0, 1.0);
+      float cosSlope = clamp(dot(wNorm, tDir), 0.0, 1.0);
       float rockMask = smoothstep(0.935, 0.855, cosSlope) * (1.0 - wSnow * 0.45);
       if (rockMask > 0.005) {
         vec3 rockTex = multiScaleTriplanar(uRockMap, wp, blendW, 0.092, 0.024);
@@ -164,10 +166,8 @@ export function buildBiomeTerrainMaterial(
 
   return {
     material,
-    update: (elapsedTime: number) => {
-      if (shaderRef?.uniforms.uTime) {
-        shaderRef.uniforms.uTime.value = elapsedTime;
-      }
+    update: (_elapsedTime: number) => {
+      void shaderRef;
     },
     dispose: () => {
       material.dispose();

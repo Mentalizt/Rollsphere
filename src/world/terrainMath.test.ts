@@ -50,6 +50,7 @@ import {
   getShadowQualityTier,
   getStormDirForMinute,
   halveBallDiameter,
+  hasMovementInput,
   normalizeVec3,
   ObstacleCollider,
   orbsPerGrowthStepAtDiameter,
@@ -58,6 +59,7 @@ import {
   resolveBallPairInteraction,
   resolveObstacleCollisions,
   selectShadowTierHalfExtent,
+  shouldTriggerLastBallVictory,
   snapShadowTargetToTexelGrid,
   SpatialColliderGrid,
   stepBallPhysics,
@@ -861,6 +863,16 @@ test('sculpted flared rocks never phantom-collide outside mesh and push out smoo
   }
 
   // SpatialColliderGrid ring=3 reaches obstacles >120u away for giant balls (ballRadius=110)
+  // and separates solid obstacles from plants via plantRing
+  const plantObs: ObstacleCollider = {
+    id: 100,
+    kind: 'plant',
+    alwaysSmashable: true,
+    dir: normalizeVec3({ x: 0.02, y: 0.01, z: 1 }),
+    groundR,
+    radius: 0.8,
+    height: 1.4,
+  };
   const grid = new SpatialColliderGrid([
     {
       id: 99,
@@ -870,13 +882,18 @@ test('sculpted flared rocks never phantom-collide outside mesh and push out smoo
       radius: 12,
       height: 15,
     },
+    plantObs,
   ]);
   const giantFound: ObstacleCollider[] = [];
-  grid.queryNearby({ x: 0, y: 0, z: 1 }, giantFound, 3);
+  grid.queryNearby({ x: 0, y: 0, z: 1 }, giantFound, 3, -1);
   assert.equal(giantFound.length, 1);
+  assert.equal(giantFound[0].id, 99);
+
+  grid.queryNearby({ x: 0, y: 0, z: 1 }, giantFound, 3, 1);
+  assert.equal(giantFound.length, 2);
 });
 
-test('advanceFixedFpsGate locks high-refresh hardware rAF to 60 FPS without dropping 60Hz frames', () => {
+test('advanceFixedFpsGate locks high-refresh hardware rAF to 60 FPS without dropping 60Hz jitter frames', () => {
   assert.equal(TARGET_FPS, 60);
   const interval = TARGET_FRAME_INTERVAL_MS;
 
@@ -890,8 +907,12 @@ test('advanceFixedFpsGate locks high-refresh hardware rAF to 60 FPS without drop
   assert.equal(f120Early.shouldRender, false);
   assert.equal(f120Early.nextDueMs, f0.nextDueMs);
 
-  // 60Hz monitor fires with slight -1.2ms jitter -> passes cleanly and advances by 1 interval
-  const f60Jitter = advanceFixedFpsGate(f0.nextDueMs - 1.2, f0.nextDueMs, interval);
+  // 144Hz monitor fires 6.94ms later -> skipped, preserves target slot
+  const f144Early = advanceFixedFpsGate(1000 + 6.94, f0.nextDueMs, interval);
+  assert.equal(f144Early.shouldRender, false);
+
+  // 60Hz monitor fires with Windows DWM -3.2ms jitter -> passes cleanly without frame drop spiral
+  const f60Jitter = advanceFixedFpsGate(f0.nextDueMs - 3.2, f0.nextDueMs, interval);
   assert.equal(f60Jitter.shouldRender, true);
   assert.ok(Math.abs(f60Jitter.nextDueMs - (f0.nextDueMs + interval)) < 1e-6);
 
@@ -996,6 +1017,71 @@ test('formatOrbCount caps decimal places to 1 and >=200 diameter ball stays grou
     `Expected responsive steering change after turning, dot=${turnDot.toFixed(4)}`,
   );
 });
+
+test('hasMovementInput and shouldTriggerLastBallVictory enforce idle start and last-ball-standing victory rules', () => {
+  assert.equal(hasMovementInput(0, 0), false);
+  assert.equal(hasMovementInput(0.01, -0.01), false);
+  assert.equal(hasMovementInput(0, -1), true);
+  assert.equal(hasMovementInput(0.3, 0), true);
+  assert.equal(hasMovementInput(-0.2, 0.25), true);
+
+  // Idle match cannot trigger victory even if no competitors exist
+  assert.equal(
+    shouldTriggerLastBallVictory({
+      playerAlive: true,
+      awaitingFirstMove: true,
+      victoryActive: false,
+      aliveCompetitorsCount: 0,
+      wasDefeated: false,
+    }),
+    false,
+  );
+
+  // Defeated or already-won or still-competing states never re-trigger victory
+  assert.equal(
+    shouldTriggerLastBallVictory({
+      playerAlive: false,
+      awaitingFirstMove: false,
+      victoryActive: false,
+      aliveCompetitorsCount: 0,
+      wasDefeated: true,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldTriggerLastBallVictory({
+      playerAlive: true,
+      awaitingFirstMove: false,
+      victoryActive: true,
+      aliveCompetitorsCount: 0,
+      wasDefeated: false,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldTriggerLastBallVictory({
+      playerAlive: true,
+      awaitingFirstMove: false,
+      victoryActive: false,
+      aliveCompetitorsCount: 1,
+      wasDefeated: false,
+    }),
+    false,
+  );
+
+  // Active surviving solo/last ball triggers victory immediately when rivals hit 0
+  assert.equal(
+    shouldTriggerLastBallVictory({
+      playerAlive: true,
+      awaitingFirstMove: false,
+      victoryActive: false,
+      aliveCompetitorsCount: 0,
+      wasDefeated: false,
+    }),
+    true,
+  );
+});
+
 
 
 

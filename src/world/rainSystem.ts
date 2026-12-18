@@ -20,8 +20,8 @@ function seededRandom(seed: number): () => number {
   };
 }
 
-const RAIN_DROP_COUNT = 11500;
-const SPLASH_COUNT = 360;
+const RAIN_DROP_COUNT = 6500;
+const SPLASH_COUNT = 220;
 
 /** Localized storm cell width (3x expanded to 840 units across) */
 export const STORM_ZONE_DIR: Vec3 = getStormDirForMinute(0);
@@ -118,8 +118,8 @@ export class RainSystem {
       offsets[i * 3 + 1] = rand();
       offsets[i * 3 + 2] = rand();
       params[i * 3 + 0] = 0.85 + rand() * 0.45;   // fall speed multiplier
-      params[i * 3 + 1] = 8.0 + rand() * 6.0;     // streak base length
-      params[i * 3 + 2] = 0.055 + rand() * 0.04;  // thin semi-transparent needle width
+      params[i * 3 + 1] = 8.4 + rand() * 6.2;     // streak base length
+      params[i * 3 + 2] = 0.068 + rand() * 0.045; // thin semi-transparent needle width
     }
 
     this.streakMat = new THREE.ShaderMaterial({
@@ -192,7 +192,7 @@ export class RainSystem {
           float edge = 1.0 - abs(vUv.x - 0.5) * 2.0;
           float core = smoothstep(0.0, 0.72, edge);
           float tipFade = smoothstep(0.0, 0.18, vUv.y) * smoothstep(1.0, 0.55, vUv.y);
-          float a = core * tipFade * vAlpha * 0.36;
+          float a = core * tipFade * vAlpha * 0.40;
           if (a < 0.01) discard;
           gl_FragColor = vec4(vec3(0.84, 0.94, 1.0) * uLightFactor, a);
         }
@@ -383,32 +383,45 @@ export class RainSystem {
     this.streakMat.uniforms.uBoxHeight.value = this.currentCeilingHeight;
     this.streakMat.uniforms.uLocalCamPos.value.copy(this._camLocal);
 
-    this.splashMat.color.setRGB(
-      0.65 * rainLightFactor,
-      0.95 * rainLightFactor,
-      0.99 * rainLightFactor,
+    const activeDrops = Math.min(
+      RAIN_DROP_COUNT,
+      Math.max(1000, Math.ceil(RAIN_DROP_COUNT * (0.25 + 0.75 * this.currentIntensity))),
     );
-    this.splashMat.opacity = 0.30 * this.currentIntensity * (0.45 + stormDay * 0.55);
-    const splashRadius = STORM_ZONE_WIDTH * 0.44;
+    this.streakMesh.count = activeDrops;
 
-    for (let i = 0; i < SPLASH_COUNT; i++) {
-      const sp = this.splashes[i];
-      if (!sp.active) {
-        this.spawnZoneSplash(sp, maxBallRadius, splashRadius);
-      } else {
-        sp.age += dt;
-        if (sp.age >= sp.life) {
+    const showSplashes =
+      this.currentLocalIntensity > 0.01 || camDotStorm > horizonCos - 0.24;
+    this.splashMesh.visible = showSplashes;
+    if (showSplashes) {
+      this.splashMat.color.setRGB(
+        0.65 * rainLightFactor,
+        0.95 * rainLightFactor,
+        0.99 * rainLightFactor,
+      );
+      this.splashMat.opacity = 0.30 * this.currentIntensity * (0.45 + stormDay * 0.55);
+      const splashRadius = STORM_ZONE_WIDTH * 0.44;
+
+      for (let i = 0; i < SPLASH_COUNT; i++) {
+        const sp = this.splashes[i];
+        if (!sp.active) {
           this.spawnZoneSplash(sp, maxBallRadius, splashRadius);
+        } else {
+          sp.age += dt;
+          if (sp.age >= sp.life) {
+            this.spawnZoneSplash(sp, maxBallRadius, splashRadius);
+          }
         }
-      }
 
-      const t = Math.min(1.0, sp.age / sp.life);
-      const ringScale = sp.baseRadius * (0.35 + t * 1.55);
-      this._scale.set(ringScale, ringScale, ringScale);
-      this._mat4.compose(sp.worldPos, sp.worldQuat, this._scale);
-      this.splashMesh.setMatrixAt(i, this._mat4);
+        const t = Math.min(1.0, sp.age / sp.life);
+        const ringScale = sp.baseRadius * (0.35 + t * 1.55);
+        this._scale.set(ringScale, ringScale, ringScale);
+        this._mat4.compose(sp.worldPos, sp.worldQuat, this._scale);
+        this.splashMesh.setMatrixAt(i, this._mat4);
+      }
+      this.splashMesh.instanceMatrix.clearUpdateRanges();
+      this.splashMesh.instanceMatrix.addUpdateRange(0, SPLASH_COUNT * 16);
+      this.splashMesh.instanceMatrix.needsUpdate = true;
     }
-    this.splashMesh.instanceMatrix.needsUpdate = true;
 
     return {
       globalIntensity: this.currentIntensity,

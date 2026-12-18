@@ -10,6 +10,7 @@ interface SettingsWindowProps {
   open: boolean;
   isFullscreen: boolean;
   inMatch: boolean;
+  hideMultiplayer?: boolean;
   displaySettings: DisplaySettings;
   audioSettings: AudioSettings;
   onUpdateDisplaySettings: (partial: Partial<DisplaySettings>) => void;
@@ -26,6 +27,7 @@ export function SettingsWindow({
   open,
   isFullscreen,
   inMatch,
+  hideMultiplayer = false,
   displaySettings,
   audioSettings,
   onUpdateDisplaySettings,
@@ -85,10 +87,11 @@ export function SettingsWindow({
       data-testid="settings-window"
       aria-label="Settings"
       onPointerDown={(e) => e.stopPropagation()}
+      onTouchStart={(e) => e.stopPropagation()}
       onKeyDown={(e) => e.stopPropagation()}
-      className="fixed top-36 sm:top-14 right-4 z-30 w-[min(22rem,calc(100vw-2rem))] rounded-lg bg-zinc-950/95 border border-white/20 shadow-2xl text-white p-3.5 select-none"
+      className="fixed top-36 sm:top-14 [@media(max-height:540px)]:top-3 right-4 [@media(max-height:540px)]:right-14 z-30 w-[min(22rem,calc(100vw-2rem))] [@media(max-height:540px)]:w-[min(26rem,calc(100vw-11.5rem))] max-h-[calc(100dvh-9.5rem)] sm:max-h-[calc(100dvh-4.25rem)] [@media(max-height:540px)]:max-h-[calc(100dvh-1.5rem)] overflow-y-auto overscroll-contain touch-pan-y rounded-lg bg-zinc-950/95 border border-white/20 shadow-2xl text-white p-3.5 [@media(max-height:540px)]:p-2.5 select-none"
     >
-      <div className="flex items-center justify-between mb-3 pb-2 border-b border-white/10">
+      <div className="flex items-center justify-between mb-3 [@media(max-height:540px)]:mb-2 pb-2 [@media(max-height:540px)]:pb-1.5 border-b border-white/10">
         <h2
           data-testid="settings-title"
           onClick={handleTitleClick}
@@ -113,7 +116,7 @@ export function SettingsWindow({
       </div>
 
       {/* Graphics & Performance Controls */}
-      <div className="space-y-3 mb-3 pb-3 border-b border-white/10">
+      <div className="space-y-3 [@media(max-height:540px)]:space-y-2 mb-3 [@media(max-height:540px)]:mb-2 pb-3 [@media(max-height:540px)]:pb-2 border-b border-white/10">
         <div>
           <div className="flex items-center justify-between mb-1.5">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-300">
@@ -231,7 +234,7 @@ export function SettingsWindow({
       </div>
 
       {/* Audio Controls (Music & Sound) */}
-      <div className="space-y-2.5 mb-3.5 pb-3 border-b border-white/10">
+      <div className="space-y-2.5 [@media(max-height:540px)]:space-y-1.5 mb-3.5 [@media(max-height:540px)]:mb-2 pb-3 [@media(max-height:540px)]:pb-2 border-b border-white/10">
         <div className="flex items-center gap-2.5">
           <button
             type="button"
@@ -360,36 +363,38 @@ export function SettingsWindow({
       </div>
 
       {/* Action Buttons */}
-      <div className="grid grid-cols-3 gap-1.5">
-        <button
-          type="button"
-          tabIndex={-1}
-          data-testid="multiplayer-btn"
-          aria-label="Multiplayer"
-          onClick={(e) => {
-            e.currentTarget.blur();
-            onPlayUiClick?.();
-            onOpenMultiplayer();
-          }}
-          className="relative flex flex-col items-center justify-center gap-1 py-2 px-1.5 rounded bg-white/5 hover:bg-white/15 active:scale-95 border border-white/15 text-[11px] font-medium text-zinc-100 transition-colors cursor-pointer"
-        >
-          <svg
-            viewBox="0 0 24 24"
-            className="w-4 h-4 fill-none stroke-current"
-            strokeWidth="2.1"
-            strokeLinecap="round"
-            strokeLinejoin="round"
+      <div className={`grid gap-1.5 ${hideMultiplayer ? 'grid-cols-2' : 'grid-cols-3'}`}>
+        {!hideMultiplayer && (
+          <button
+            type="button"
+            tabIndex={-1}
+            data-testid="multiplayer-btn"
+            aria-label="Multiplayer"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onPlayUiClick?.();
+              onOpenMultiplayer();
+            }}
+            className="relative flex flex-col items-center justify-center gap-1 py-2 [@media(max-height:540px)]:py-1.5 px-1.5 rounded bg-white/5 hover:bg-white/15 active:scale-95 border border-white/15 text-[11px] font-medium text-zinc-100 transition-colors cursor-pointer"
           >
-            <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
-            <circle cx="9" cy="7" r="4" />
-            <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
-            <path d="M16 3.13a4 4 0 0 1 0 7.75" />
-          </svg>
-          <span>Multiplayer</span>
-          {inMatch && (
-            <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-emerald-400" />
-          )}
-        </button>
+            <svg
+              viewBox="0 0 24 24"
+              className="w-4 h-4 fill-none stroke-current"
+              strokeWidth="2.1"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+              <circle cx="9" cy="7" r="4" />
+              <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+              <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+            </svg>
+            <span>Multiplayer</span>
+            {inMatch && (
+              <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-emerald-400" />
+            )}
+          </button>
+        )}
 
         <button
           type="button"
@@ -401,7 +406,7 @@ export function SettingsWindow({
             onPlayUiClick?.();
             onToggleFullscreen();
           }}
-          className="flex flex-col items-center justify-center gap-1 py-2 px-1.5 rounded bg-white/5 hover:bg-white/15 active:scale-95 border border-white/15 text-[11px] font-medium text-zinc-100 transition-colors cursor-pointer"
+          className="flex flex-col items-center justify-center gap-1 py-2 [@media(max-height:540px)]:py-1.5 px-1.5 rounded bg-white/5 hover:bg-white/15 active:scale-95 border border-white/15 text-[11px] font-medium text-zinc-100 transition-colors cursor-pointer"
         >
           {isFullscreen ? (
             <svg viewBox="0 0 24 24" className="w-4 h-4 fill-none stroke-current" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
@@ -425,7 +430,7 @@ export function SettingsWindow({
             onPlayUiClick?.();
             onRestart();
           }}
-          className="flex flex-col items-center justify-center gap-1 py-2 px-1.5 rounded bg-white/5 hover:bg-white/15 active:scale-95 border border-white/15 text-[11px] font-medium text-zinc-100 transition-colors cursor-pointer"
+          className="flex flex-col items-center justify-center gap-1 py-2 [@media(max-height:540px)]:py-1.5 px-1.5 rounded bg-white/5 hover:bg-white/15 active:scale-95 border border-white/15 text-[11px] font-medium text-zinc-100 transition-colors cursor-pointer"
         >
           <svg viewBox="0 0 24 24" className="w-4 h-4 fill-none stroke-current" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
             <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />

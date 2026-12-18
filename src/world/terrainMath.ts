@@ -319,52 +319,81 @@ export function parallelTransport(vec: Vec3, oldDir: Vec3, newDir: Vec3): Vec3 {
   });
 }
 
+const COLLIDER_GRID_SCALE = 10;
+const COLLIDER_GRID_DIM = 21; // floor((-1..1 + 1.05) * 10) -> [0..20]
+const COLLIDER_GRID_SIZE = COLLIDER_GRID_DIM * COLLIDER_GRID_DIM * COLLIDER_GRID_DIM;
+
 /**
- * Spatial hash grid over unit sphere directions for O(1) solid obstacle collision lookup.
+ * Dense flat 3D spatial grid over unit sphere directions for zero-allocation O(1) obstacle lookup,
+ * separating solid trees/rocks from small smashable plants.
  */
 export class SpatialColliderGrid {
-  private readonly cellScale = 10; // ~56 unit buckets on unit sphere for fast multi-scale lookups
-  private readonly buckets = new Map<number, ObstacleCollider[]>();
+  private readonly solidBuckets: Array<ObstacleCollider[] | undefined> = new Array(COLLIDER_GRID_SIZE);
+  private readonly plantBuckets: Array<ObstacleCollider[] | undefined> = new Array(COLLIDER_GRID_SIZE);
 
   constructor(colliders: ObstacleCollider[]) {
-    for (const c of colliders) {
-      const key = this.cellKey(c.dir.x, c.dir.y, c.dir.z);
-      let list = this.buckets.get(key);
+    for (let i = 0; i < colliders.length; i++) {
+      const c = colliders[i];
+      const idx = this.cellIndex(c.dir.x, c.dir.y, c.dir.z);
+      const store = c.kind === 'plant' ? this.plantBuckets : this.solidBuckets;
+      let list = store[idx];
       if (!list) {
         list = [];
-        this.buckets.set(key, list);
+        store[idx] = list;
       }
       list.push(c);
     }
   }
 
   private quantize(v: number): number {
-    return Math.floor((v + 1.05) * this.cellScale);
+    const q = Math.floor((v + 1.05) * COLLIDER_GRID_SCALE);
+    return q < 0 ? 0 : q >= COLLIDER_GRID_DIM ? COLLIDER_GRID_DIM - 1 : q;
   }
 
-  private cellKeyFromCoords(ix: number, iy: number, iz: number): number {
-    return (ix * 73856093) ^ (iy * 19349663) ^ (iz * 83492791);
+  private cellIndex(nx: number, ny: number, nz: number): number {
+    const ix = this.quantize(nx);
+    const iy = this.quantize(ny);
+    const iz = this.quantize(nz);
+    return (ix * COLLIDER_GRID_DIM + iy) * COLLIDER_GRID_DIM + iz;
   }
 
-  private cellKey(nx: number, ny: number, nz: number): number {
-    return this.cellKeyFromCoords(this.quantize(nx), this.quantize(ny), this.quantize(nz));
-  }
-
-  public queryNearby(dir: Vec3, out: ObstacleCollider[], ring = 1): void {
+  public queryNearby(dir: Vec3, out: ObstacleCollider[], ring = 1, plantRing = ring): void {
     out.length = 0;
     const clampedRing = Math.min(4, Math.max(1, ring));
+    const clampedPlantRing = plantRing < 0 ? -1 : Math.min(clampedRing, plantRing);
     const cx = this.quantize(dir.x);
     const cy = this.quantize(dir.y);
     const cz = this.quantize(dir.z);
 
-    for (let dx = -clampedRing; dx <= clampedRing; dx++) {
-      for (let dy = -clampedRing; dy <= clampedRing; dy++) {
-        for (let dz = -clampedRing; dz <= clampedRing; dz++) {
-          const list = this.buckets.get(this.cellKeyFromCoords(cx + dx, cy + dy, cz + dz));
-          if (list) {
-            for (let i = 0; i < list.length; i++) {
-              const obs = list[i];
+    const xMin = Math.max(0, cx - clampedRing);
+    const xMax = Math.min(COLLIDER_GRID_DIM - 1, cx + clampedRing);
+    const yMin = Math.max(0, cy - clampedRing);
+    const yMax = Math.min(COLLIDER_GRID_DIM - 1, cy + clampedRing);
+    const zMin = Math.max(0, cz - clampedRing);
+    const zMax = Math.min(COLLIDER_GRID_DIM - 1, cz + clampedRing);
+
+    for (let ix = xMin; ix <= xMax; ix++) {
+      const ixBase = ix * COLLIDER_GRID_DIM;
+      const inPlantX = clampedPlantRing >= 0 && Math.abs(ix - cx) <= clampedPlantRing;
+      for (let iy = yMin; iy <= yMax; iy++) {
+        const ixyBase = (ixBase + iy) * COLLIDER_GRID_DIM;
+        const inPlantXY = inPlantX && Math.abs(iy - cy) <= clampedPlantRing;
+        for (let iz = zMin; iz <= zMax; iz++) {
+          const idx = ixyBase + iz;
+          const solidList = this.solidBuckets[idx];
+          if (solidList) {
+            for (let i = 0; i < solidList.length; i++) {
+              const obs = solidList[i];
               if (!obs.destroyed) out.push(obs);
+            }
+          }
+          if (inPlantXY && Math.abs(iz - cz) <= clampedPlantRing) {
+            const plantList = this.plantBuckets[idx];
+            if (plantList) {
+              for (let i = 0; i < plantList.length; i++) {
+                const obs = plantList[i];
+                if (!obs.destroyed) out.push(obs);
+              }
             }
           }
         }
@@ -1402,8 +1431,8 @@ const _obsCorridorScratch: number[] = [];
 
 /**
  * Fixed 60 FPS hardware rAF gate helper:
- * Allows -1.5ms compositor jitter so 60Hz monitors never drop to 30Hz,
- * while throttling 120Hz/144Hz/240Hz PC displays cleanly to locked 60 FPS.
+ * Allows Windows DWM compositor jitter without dropping 60Hz frames,
+ * while throttling 120Hz/144Hz/240Hz PC displays cleanly to locked 60 FPS (or 30 FPS).
  */
 export function advanceFixedFpsGate(
   nowMs: number,
@@ -1414,7 +1443,8 @@ export function advanceFixedFpsGate(
     return { shouldRender: true, nextDueMs: nowMs + frameIntervalMs };
   }
   const remaining = nextDueMs - nowMs;
-  if (remaining > 1.5) {
+  const jitterSlackMs = Math.min(4.0, frameIntervalMs * 0.24);
+  if (remaining > jitterSlackMs) {
     return { shouldRender: false, nextDueMs };
   }
   let next = nextDueMs + frameIntervalMs;
@@ -1922,4 +1952,31 @@ export function formatOrbCount(orbs: number): string {
   }
   return rounded.toFixed(1);
 }
+
+/**
+ * Returns true when directional player input exceeds deadzone to begin an idle match.
+ */
+export function hasMovementInput(inputX: number, inputY: number): boolean {
+  return Math.hypot(inputX, inputY) > 0.02;
+}
+
+/**
+ * Returns true when the player is alive in an active match and no rival balls remain.
+ */
+export function shouldTriggerLastBallVictory(params: {
+  playerAlive: boolean;
+  awaitingFirstMove: boolean;
+  victoryActive: boolean;
+  aliveCompetitorsCount: number;
+  wasDefeated?: boolean;
+}): boolean {
+  return (
+    params.playerAlive &&
+    !params.awaitingFirstMove &&
+    !params.victoryActive &&
+    !params.wasDefeated &&
+    params.aliveCompetitorsCount <= 0
+  );
+}
+
 

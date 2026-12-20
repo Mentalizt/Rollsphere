@@ -16,6 +16,32 @@ export function getSkyDomeRenderConfig(): SkyDomeRenderConfig {
   };
 }
 
+/** Strict detection for genuine software WebGL renderers without false positives on real GPUs */
+export function isSoftwareRendererString(rendererName: string): boolean {
+  if (!rendererName) return false;
+  return /SwiftShader|llvmpipe|softpipe|Microsoft Basic Render|Software Rasterizer|WARP/i.test(
+    rendererName,
+  );
+}
+
+/** Base 1.0x pixel budget (1280x720) so phones keep native sharpness while 1080p/1440p/4K PCs stay fast */
+export const BASE_1X_PIXEL_BUDGET = 1280 * 720;
+
+export function computeRenderPixelRatio(
+  width: number,
+  height: number,
+  resolutionScale: number,
+  maxTextureSize: number,
+): number {
+  const safeW = Math.max(1, width);
+  const safeH = Math.max(1, height);
+  const maxTex = Math.max(2048, maxTextureSize || 4096);
+  const maxSafePr = Math.min(maxTex / safeW, maxTex / safeH);
+  const pixelBudget = BASE_1X_PIXEL_BUDGET * Math.max(0.25, resolutionScale);
+  const budgetPr = Math.sqrt(pixelBudget / (safeW * safeH));
+  return Math.max(0.25, Math.min(resolutionScale, budgetPr, maxSafePr));
+}
+
 export type ResolutionScaleOption = 0.5 | 1 | 1.5 | 2;
 export type TargetFpsOption = 30 | 60;
 

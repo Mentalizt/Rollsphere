@@ -9,7 +9,6 @@ import {
 
 export interface TerrainMaterialBundle {
   material: THREE.MeshStandardMaterial;
-  update: (elapsedTime: number) => void;
   dispose: () => void;
 }
 
@@ -34,15 +33,12 @@ export function buildBiomeTerrainMaterial(
     envMapIntensity: 0.08,
   });
 
-  let shaderRef: { uniforms: Record<string, THREE.IUniform> } | null = null;
-
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uBaseRadius = { value: PLANET_BASE_RADIUS };
     shader.uniforms.uGrassMap = { value: grassMap };
     shader.uniforms.uSnowMap = { value: snowMap };
     shader.uniforms.uDesertMap = { value: desertMap };
     shader.uniforms.uRockMap = { value: rockMap };
-    shaderRef = shader;
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -166,9 +162,6 @@ export function buildBiomeTerrainMaterial(
 
   return {
     material,
-    update: (_elapsedTime: number) => {
-      void shaderRef;
-    },
     dispose: () => {
       material.dispose();
       grassMap.dispose();

@@ -67,7 +67,6 @@ export class RainSystem {
   private currentLocalIntensity = 0;
   private currentCeilingHeight = computeRainCeilingHeight(1);
   private currentMinuteSlot = 0;
-  private debugOverride: number | null = null;
   private rng = seededRandom(8819);
 
   private readonly _anchorGroup = new THREE.Group();
@@ -246,10 +245,6 @@ export class RainSystem {
     this.group.visible = false;
   }
 
-  public setDebugOverride(intensity: number | null): void {
-    this.debugOverride = intensity === null ? null : Math.max(0, Math.min(1, intensity));
-  }
-
   public getIntensity(): number {
     return this.currentIntensity;
   }
@@ -263,7 +258,6 @@ export class RainSystem {
   }
 
   private computeScheduledIntensity(elapsedTime: number): number {
-    if (this.debugOverride !== null) return this.debugOverride;
     if (elapsedTime < 45) return 0;
     const cyclePos = (elapsedTime - 45) % 300;
     if (cyclePos >= 140) return 0;

@@ -2,8 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { GENERAL_UPDATE_INTERVAL_SEC, SERVER_TICK_INTERVAL_SEC } from './constants';
 import {
+  BASE_1X_PIXEL_BUDGET,
+  computeRenderPixelRatio,
   DEFAULT_DISPLAY_SETTINGS,
   getSkyDomeRenderConfig,
+  isSoftwareRendererString,
   sanitizeDisplaySettings,
 } from './performanceSettings';
 import { computePropNightScale } from './proceduralAssets';
@@ -118,6 +121,50 @@ test('computePropNightScale preserves 1.0x daylight brightness and dims gently i
   assert.ok(twilight > 0.65 && twilight < 0.8);
   assert.equal(computePropNightScale(-0.22, 0.44), 0.44);
   assert.equal(computePropNightScale(-0.8, 0.44), 0.44);
+});
+
+test('isSoftwareRendererString matches software renderers without false positives on GPUs', () => {
+  assert.equal(isSoftwareRendererString('ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device))'), true);
+  assert.equal(isSoftwareRendererString('llvmpipe (LLVM 15.0.7, 256 bits)'), true);
+  assert.equal(isSoftwareRendererString('softpipe'), true);
+  assert.equal(isSoftwareRendererString('Microsoft Basic Render Driver'), true);
+  assert.equal(isSoftwareRendererString('Software Rasterizer'), true);
+  assert.equal(isSoftwareRendererString('WARP'), true);
+
+  assert.equal(isSoftwareRendererString('ANGLE (NVIDIA, NVIDIA GeForce GTX 1660 Direct3D11)'), false);
+  assert.equal(isSoftwareRendererString('ANGLE (Intel, Intel(R) UHD Graphics 630 Direct3D11)'), false);
+  assert.equal(isSoftwareRendererString('ANGLE (AMD, Radeon RX 580 Series Direct3D11)'), false);
+  assert.equal(isSoftwareRendererString(''), false);
+});
+
+test('computeRenderPixelRatio preserves phone sharpness and caps PC resolution by pixel budget', () => {
+  assert.equal(BASE_1X_PIXEL_BUDGET, 1280 * 720);
+
+  // Phone portrait 390x844 (329,160 px): well under budget at every preset
+  assert.equal(computeRenderPixelRatio(390, 844, 0.5, 4096), 0.5);
+  assert.equal(computeRenderPixelRatio(390, 844, 1, 4096), 1);
+  assert.equal(computeRenderPixelRatio(390, 844, 1.5, 4096), 1.5);
+  assert.equal(computeRenderPixelRatio(390, 844, 2, 4096), 2);
+
+  // 1920x1080 PC: capped strictly by pixel budget * resolutionScale
+  const fhd05 = computeRenderPixelRatio(1920, 1080, 0.5, 8192);
+  const fhd10 = computeRenderPixelRatio(1920, 1080, 1, 8192);
+  const fhd15 = computeRenderPixelRatio(1920, 1080, 1.5, 8192);
+  const fhd20 = computeRenderPixelRatio(1920, 1080, 2, 8192);
+  assert.ok(Math.abs(fhd05 - Math.sqrt((BASE_1X_PIXEL_BUDGET * 0.5) / (1920 * 1080))) < 1e-6);
+  assert.ok(Math.abs(fhd10 - 1280 / 1920) < 1e-6);
+  assert.ok(Math.abs(fhd15 - Math.sqrt((BASE_1X_PIXEL_BUDGET * 1.5) / (1920 * 1080))) < 1e-6);
+  assert.ok(Math.abs(fhd20 - Math.sqrt((BASE_1X_PIXEL_BUDGET * 2) / (1920 * 1080))) < 1e-6);
+  assert.ok(fhd05 < fhd10 && fhd10 < fhd15 && fhd15 < fhd20);
+
+  // 2560x1440 PC: 1.0x drops to exactly 0.5 (1280x720 buffer)
+  assert.ok(Math.abs(computeRenderPixelRatio(2560, 1440, 1, 8192) - 0.5) < 1e-6);
+  assert.ok(Math.abs(computeRenderPixelRatio(2560, 1440, 0.5, 8192) - Math.sqrt(0.125)) < 1e-6);
+
+  // Respects maxTextureSize cap independently of pixel budget
+  // 3200x400 = 1,280,000 px -> budgetPr(2x) = 1.2, maxSafePr = 2048 / 3200 = 0.64
+  const capped = computeRenderPixelRatio(3200, 400, 2, 2048);
+  assert.ok(Math.abs(capped - 2048 / 3200) < 1e-6);
 });
 
 

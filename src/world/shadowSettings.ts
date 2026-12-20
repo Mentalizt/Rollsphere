@@ -222,7 +222,3 @@ export function loadShadowSettings(): ShadowSettings {
   }
   return { ...DEFAULT_SHADOW_SETTINGS };
 }
-
-export function saveShadowSettings(_settings: ShadowSettings): void {
-  // Shadow settings are now fixed at DEFAULT_SHADOW_SETTINGS
-}

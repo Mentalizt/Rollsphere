@@ -21,7 +21,9 @@ import {
 } from './constants';
 import { isInsideMeteorBlast, MeteorSystem } from './meteorSystem';
 import {
+  computeRenderPixelRatio,
   DisplaySettings,
+  isSoftwareRendererString,
   loadDisplaySettings,
   saveDisplaySettings,
 } from './performanceSettings';
@@ -43,7 +45,6 @@ import {
   computeShadowCameraParams,
   loadShadowSettings,
   sanitizeShadowSettings,
-  saveShadowSettings,
   ShadowMapFilterType,
   ShadowSettings,
 } from './shadowSettings';
@@ -277,7 +278,6 @@ export class WorldEngine {
   private readonly _sunBaseColor = new THREE.Color(0xfff1d6);
   private readonly _victorySunColor = new THREE.Color(0xffe194);
   private readonly _cinFwd = new THREE.Vector3();
-  private readonly _cinRight = new THREE.Vector3();
 
   // Pre-allocated scratch math objects (zero GC in tick)
   private readonly _up = new THREE.Vector3();
@@ -309,17 +309,6 @@ export class WorldEngine {
       .addScaledVector(this.sunOrbitU, -this.sunOrbitV.dot(this.sunOrbitU))
       .normalize();
 
-    this.isSoftwareGl = (() => {
-      const probe = document.createElement('canvas');
-      const gl = probe.getContext('webgl2');
-      if (!gl) return true;
-      const ext = gl.getExtension('WEBGL_debug_renderer_info');
-      const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
-      const gpu = String(gl.getParameter(param));
-      gl.getExtension('WEBGL_lose_context')?.loseContext();
-      return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
-    })();
-
     const renderCanvas = document.createElement('canvas');
     const customGl = renderCanvas.getContext('webgl2', {
       alpha: false,
@@ -336,6 +325,18 @@ export class WorldEngine {
       antialias: false,
       powerPreference: 'high-performance',
     });
+    this.isSoftwareGl = (() => {
+      try {
+        const gl = this.renderer.getContext();
+        if (!gl) return false;
+        const ext = gl.getExtension('WEBGL_debug_renderer_info');
+        const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+        const gpu = String(gl.getParameter(param) ?? '');
+        return isSoftwareRendererString(gpu);
+      } catch {
+        return false;
+      }
+    })();
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.12;
@@ -506,196 +507,6 @@ export class WorldEngine {
       this.renderer.compile(this.scene, this.camera);
     }
     this.renderer.render(this.scene, this.camera);
-
-    const dbgWin = window as unknown as {
-      __WORLD_SNAPSHOT__?: () => WorldSnapshot;
-      __WORLD_SET_RAIN__?: (intensity: number | null) => void;
-      __WORLD_SET_RADIUS__?: (r: number) => void;
-      __WORLD_SET_TIME__?: (t: number) => void;
-      __WORLD_TRIGGER_METEOR__?: (aheadOfPlayer?: boolean) => void;
-      __WORLD_SPAWN_PREDATOR__?: () => void;
-      __WORLD_TELEPORT_DIR__?: (dir: Vec3) => void;
-      __WORLD_TRIGGER_EASTER_EGG__?: () => void;
-      __WORLD_FORCE_VICTORY__?: () => void;
-      __WORLD_DEBUG__?: () => Record<string, unknown>;
-    };
-    dbgWin.__WORLD_SNAPSHOT__ = () => this.getSnapshot();
-    dbgWin.__WORLD_SET_RAIN__ = (intensity: number | null) => {
-      this.rainSystem.setDebugOverride(intensity);
-      const maxBallRadius = Math.max(this.visualBallRadius, this.aiBalls.getMaxRadius());
-      const rainRes = this.rainSystem.update(
-        this.elapsedSimTime,
-        0.016,
-        this.simState.dir,
-        this.camera.position,
-        maxBallRadius,
-        this.sunDir,
-      );
-      this.skyDome.setRainIntensity(rainRes.localIntensity);
-      this.renderer.render(this.scene, this.camera);
-    };
-    dbgWin.__WORLD_SET_RADIUS__ = (r: number) => {
-      const gR = terrainRadiusAt(this.simState.dir.x, this.simState.dir.y, this.simState.dir.z);
-      this.simState = {
-        ...this.simState,
-        ballRadius: r,
-        radius: gR + r,
-      };
-      this.visualBallRadius = r;
-      this.syncBallAndCamera(1.0, true);
-      this.runGeneralPeriodicUpdates(true);
-      const maxBallRadius = Math.max(this.visualBallRadius, this.aiBalls.getMaxRadius());
-      this.rainSystem.update(
-        this.elapsedSimTime,
-        0.016,
-        this.simState.dir,
-        this.camera.position,
-        maxBallRadius,
-        this.sunDir,
-      );
-      this.orbManager.stepVisuals(
-        this.elapsedSimTime,
-        0.016,
-        this._camUnitDir,
-        this.camDistFromCenter,
-      );
-      this.aiBalls.syncMeshes(this._camUnitDir, this.camDistFromCenter);
-      this.renderer.render(this.scene, this.camera);
-    };
-    dbgWin.__WORLD_SET_TIME__ = (t: number) => {
-      this.elapsedSimTime = Math.max(0, t);
-      this.nextMeteorAt =
-        this.elapsedSimTime < METEOR_START_TIME_SEC ? METEOR_START_TIME_SEC : this.elapsedSimTime;
-      this.updateSunOrbit();
-    };
-    dbgWin.__WORLD_TRIGGER_METEOR__ = (aheadOfPlayer = false) => {
-      const maxR = Math.max(BALL_RADIUS_UNITS, this.simState.ballRadius, this.aiBalls.getMaxRadius());
-      let targetDir: Vec3;
-      if (aheadOfPlayer) {
-        this.computeChaseBasis();
-        const distUnits = maxR + this.simState.ballRadius + 88;
-        targetDir = normalizeVec3({
-          x: this.simState.dir.x * PLANET_BASE_RADIUS + this._fwd.x * distUnits,
-          y: this.simState.dir.y * PLANET_BASE_RADIUS + this._fwd.y * distUnits,
-          z: this.simState.dir.z * PLANET_BASE_RADIUS + this._fwd.z * distUnits,
-        });
-      } else {
-        targetDir = pickSafeMeteorTargetDir(
-          [{ dir: this.simState.dir, ballRadius: this.simState.ballRadius }],
-          maxR,
-        );
-      }
-      const startPos = computeMeteorSkyStartPos(targetDir, maxR);
-      this.meteorSystem.spawnMeteor(
-        this.meteorSeq++,
-        targetDir,
-        maxR,
-        METEOR_FALL_DURATION_SEC,
-        startPos,
-        false,
-      );
-    };
-    dbgWin.__WORLD_SPAWN_PREDATOR__ = () => {
-      const agents = this.aiBalls.getAgentsReadonly();
-      if (agents.length === 0) return;
-      const ai0 = agents[0];
-      const predatorR = Math.max(4.0, this.simState.ballRadius * 2.6);
-      const offsetDir = normalizeVec3({
-        x: this.simState.dir.x + this.simState.forwardTan.x * 0.001,
-        y: this.simState.dir.y + this.simState.forwardTan.y * 0.001,
-        z: this.simState.dir.z + this.simState.forwardTan.z * 0.001,
-      });
-      ai0.alive = true;
-      ai0.dir = offsetDir;
-      ai0.ballRadius = predatorR;
-      ai0.radius = terrainRadiusAt(offsetDir.x, offsetDir.y, offsetDir.z) + predatorR;
-      ai0.velTan = { x: 0, y: 0, z: 0 };
-      this.aiBalls.syncMeshes(this._camUnitDir, this.camDistFromCenter);
-      this.renderer.render(this.scene, this.camera);
-    };
-    dbgWin.__WORLD_TELEPORT_DIR__ = (dir: Vec3) => {
-      if (!dir || !Number.isFinite(dir.x) || !Number.isFinite(dir.y) || !Number.isFinite(dir.z)) {
-        return;
-      }
-      const nd = normalizeVec3(dir);
-      const gR = terrainRadiusAt(nd.x, nd.y, nd.z);
-      const ref: Vec3 = Math.abs(nd.y) < 0.9 ? { x: 0, y: 1, z: 0 } : { x: 1, y: 0, z: 0 };
-      const fwd = normalizeVec3({
-        x: ref.y * nd.z - ref.z * nd.y,
-        y: ref.z * nd.x - ref.x * nd.z,
-        z: ref.x * nd.y - ref.y * nd.x,
-      });
-      this.simState = {
-        ...this.simState,
-        dir: nd,
-        radius: gR + this.simState.ballRadius,
-        velTan: { x: 0, y: 0, z: 0 },
-        forwardTan: fwd,
-      };
-      this.camForwardLocal.set(fwd.x, fwd.y, fwd.z);
-      this.syncBallAndCamera(1.0, true);
-      this.runGeneralPeriodicUpdates(true);
-      this.orbManager.stepVisuals(this.elapsedSimTime, 0.016, this._camUnitDir, this.camDistFromCenter);
-      this.aiBalls.syncMeshes(this._camUnitDir, this.camDistFromCenter);
-      this.renderer.render(this.scene, this.camera);
-    };
-    dbgWin.__WORLD_TRIGGER_EASTER_EGG__ = () => this.triggerGrowthBoostEasterEgg();
-    dbgWin.__WORLD_FORCE_VICTORY__ = () => {
-      if (this.multiplayerActive) return;
-      this.awaitingFirstMove = false;
-      const agents = this.aiBalls.getAgentsReadonly();
-      for (let i = 0; i < agents.length; i++) {
-        agents[i].alive = false;
-      }
-      this.aiBalls.syncMeshes(this._camUnitDir, this.camDistFromCenter);
-      this.enterVictoryState();
-    };
-    dbgWin.__WORLD_DEBUG__ = () => {
-      const nonHeroDims: Record<string, number[]> = {};
-      const heroDims: number[][] = [];
-      this.scene.traverse((obj) => {
-        if (obj instanceof THREE.Mesh) {
-          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-          const isHero = obj.parent === this.ballAsset.group;
-          for (const mat of mats) {
-            if (!mat) continue;
-            for (const key of ['map', 'bumpMap'] as const) {
-              const t = (mat as unknown as Record<string, unknown>)[key];
-              if (t instanceof THREE.Texture && t.image) {
-                const img = t.image as { width?: number; height?: number };
-                const w = img.width ?? 0;
-                const h = img.height ?? 0;
-                if (isHero) {
-                  heroDims.push([w, h]);
-                } else {
-                  nonHeroDims[`${obj.name || mat.type}:${key}`] = [w, h, t.anisotropy];
-                }
-              }
-            }
-          }
-        }
-      });
-      return {
-        antialias: Boolean(this.renderer.getContextAttributes()?.antialias),
-        pixelRatio: this.renderer.getPixelRatio(),
-        resolutionScale: this.displaySettings.resolutionScale,
-        anisotropy: this.maxAniso,
-        targetFps: this.displaySettings.targetFps,
-        shadowsEnabled: this.shadowSettings.enabled,
-        visibleProps: this.propsAsset.getVisibleCount(),
-        totalProps: this.propsAsset.colliders.length,
-        aiAliveCount: this.aiBalls.getAliveCount(),
-        aiRenderedCount: this.aiBalls.getRenderedCount(),
-        generalCadenceSec: GENERAL_UPDATE_INTERVAL_SEC,
-        safePerfEnabled: true,
-        skyTransparent: this.skyDome.mesh.material instanceof THREE.Material ? this.skyDome.mesh.material.transparent : null,
-        skyRenderOrder: this.skyDome.mesh.renderOrder,
-        outerBlackVisible: this.skyDome.outerBlackMesh.visible,
-        planetMatrixAutoUpdate: this.planetMesh.matrixAutoUpdate,
-        heroDims,
-        nonHeroDims,
-      };
-    };
 
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
@@ -1339,7 +1150,6 @@ export class WorldEngine {
   public updateShadowSettings(partial: Partial<ShadowSettings>): ShadowSettings {
     const next = sanitizeShadowSettings({ ...this.shadowSettings, ...partial });
     this.shadowSettings = next;
-    saveShadowSettings(next);
     this.applyShadowSettingsToEngine(true);
     this.updateShadowCameraAndBias(true);
     this.syncBallAndCamera(0.016, true);
@@ -1461,8 +1271,12 @@ export class WorldEngine {
     if (width <= 0 || height <= 0) return false;
 
     const maxTex = Math.max(2048, this.renderer.capabilities.maxTextureSize || 4096);
-    const maxSafePr = Math.min(maxTex / width, maxTex / height);
-    const pr = Math.min(this.displaySettings.resolutionScale, Math.max(0.5, maxSafePr));
+    const pr = computeRenderPixelRatio(
+      width,
+      height,
+      this.displaySettings.resolutionScale,
+      maxTex,
+    );
 
     if (
       !force &&
@@ -1682,7 +1496,6 @@ export class WorldEngine {
     }
     this.updateSunOrbit();
     this.skyDome.update(this.elapsedSimTime);
-    this.terrainMatBundle.update(this.elapsedSimTime);
   }
 
   private syncBallAndCamera(dt: number, snapImmediate = false): void {
@@ -2616,28 +2429,6 @@ export class WorldEngine {
     window.removeEventListener('blur', this.handleWindowBlur);
     window.removeEventListener('resize', this.handleResize);
     document.removeEventListener('fullscreenchange', this.handleFullscreenChange);
-    const dbgWin = window as unknown as {
-      __WORLD_SNAPSHOT__?: () => WorldSnapshot;
-      __WORLD_SET_RAIN__?: (intensity: number | null) => void;
-      __WORLD_SET_RADIUS__?: (r: number) => void;
-      __WORLD_SET_TIME__?: (t: number) => void;
-      __WORLD_TRIGGER_METEOR__?: (aheadOfPlayer?: boolean) => void;
-      __WORLD_SPAWN_PREDATOR__?: () => void;
-      __WORLD_TELEPORT_DIR__?: (dir: Vec3) => void;
-      __WORLD_TRIGGER_EASTER_EGG__?: () => void;
-      __WORLD_FORCE_VICTORY__?: () => void;
-      __WORLD_DEBUG__?: () => Record<string, unknown>;
-    };
-    delete dbgWin.__WORLD_SNAPSHOT__;
-    delete dbgWin.__WORLD_SET_RAIN__;
-    delete dbgWin.__WORLD_SET_RADIUS__;
-    delete dbgWin.__WORLD_SET_TIME__;
-    delete dbgWin.__WORLD_TRIGGER_METEOR__;
-    delete dbgWin.__WORLD_SPAWN_PREDATOR__;
-    delete dbgWin.__WORLD_TELEPORT_DIR__;
-    delete dbgWin.__WORLD_TRIGGER_EASTER_EGG__;
-    delete dbgWin.__WORLD_FORCE_VICTORY__;
-    delete dbgWin.__WORLD_DEBUG__;
 
     this.planetGeo.dispose();
     this.terrainMatBundle.dispose();

@@ -38,7 +38,6 @@ export const PLANT_MAX_HEIGHT = 4.0;
 /** Ball can smash trees at >= 2x height and rocks/mountains at >= 2.5x height */
 export const TREE_SMASH_HEIGHT_RATIO = 2;
 export const ROCK_SMASH_HEIGHT_RATIO = 2.5;
-export const OBSTACLE_SMASH_HEIGHT_RATIO = 2.5;
 
 /** Speed boost gained per collected orb: +0.1 units/sec */
 export const SPEED_BOOST_PER_ORB = 0.1;
